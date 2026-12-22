@@ -323,7 +323,7 @@ foreach ($entry in $hklmEntries) {
 
 $defaultHivePath = Get-DefaultUserHivePath
 $hiveLoaded = $false
-$mountKey = 'HKU\WindowsLabDefaultUser_' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+$mountKey = 'HKU\SchoolLabDefaultUser_' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
 
 if ($PSCmdlet.ShouldProcess($defaultHivePath, 'Load Default user hive and apply privacy defaults')) {
     if (-not (Test-Path -LiteralPath $defaultHivePath)) {

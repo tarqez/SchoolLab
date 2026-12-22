@@ -30,7 +30,7 @@ function Get-LatestWingetRelease {
     $req = [System.Net.HttpWebRequest]::Create('https://github.com/microsoft/winget-cli/releases/latest')
     $req.Method = 'HEAD'
     $req.AllowAutoRedirect = $false
-    $req.UserAgent = 'WindowsLab'
+    $req.UserAgent = 'SchoolLab'
 
     $resp = $null
     try {
@@ -84,7 +84,7 @@ try {
     }
 
     $arch = Get-ArchFolder
-    $tempDir = Join-Path -Path $env:TEMP -ChildPath ('WindowsLab-Winget-' + [guid]::NewGuid().ToString('N'))
+    $tempDir = Join-Path -Path $env:TEMP -ChildPath ('SchoolLab-Winget-' + [guid]::NewGuid().ToString('N'))
     New-Item -Path $tempDir -ItemType Directory -Force | Out-Null
 
     $bundlePath = Join-Path -Path $tempDir -ChildPath 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle'
@@ -96,7 +96,7 @@ try {
 
     $registerNote = $null
     $wc = New-Object System.Net.WebClient
-    $wc.Headers['User-Agent'] = 'WindowsLab'
+    $wc.Headers['User-Agent'] = 'SchoolLab'
     try {
         $wc.DownloadFile($bundleUrl, $bundlePath)
         $wc.DownloadFile($depsUrl, $depsZipPath)

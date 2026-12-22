@@ -3,7 +3,7 @@
 .SYNOPSIS
     Script for getting the lab ready.
 .LINK
-    https://github.com/HumanAgainstMachine/WindowsLab
+    https://github.com/tarqez/SchoolLab
 #>
 try {
     Write-Host @"

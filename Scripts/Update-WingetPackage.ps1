@@ -117,9 +117,9 @@ function Test-WingetSourceFresh {
 }
 
 function Install-WingetSourcePackage {
-    $tempFile = Join-Path -Path $env:TEMP -ChildPath ('WindowsLab-WingetSource-' + [guid]::NewGuid().ToString('N') + '.msix')
+    $tempFile = Join-Path -Path $env:TEMP -ChildPath ('SchoolLab-WingetSource-' + [guid]::NewGuid().ToString('N') + '.msix')
     $wc = New-Object System.Net.WebClient
-    $wc.Headers['User-Agent'] = 'WindowsLab'
+    $wc.Headers['User-Agent'] = 'SchoolLab'
     try {
         $wc.DownloadFile('https://cdn.winget.microsoft.com/cache/source2.msix', $tempFile)
         Add-AppxPackage -Path $tempFile -ErrorAction Stop
