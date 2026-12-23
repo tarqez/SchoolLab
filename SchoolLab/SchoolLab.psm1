@@ -1094,9 +1094,9 @@ $lab = if ($mod) {
 }
 if ($lab) {
     $computerCount = @($lab.ComputerNames).Count
-    $label = "$($lab.Name) ($computerCount PC)"
+    $label = "$computerCount PC"
     $labelColor = "`e[33m"
-    $title = "SchoolLab - $label"
+    $title = "SchoolLab - $($lab.Name)"
 }
 else {
     $label = 'no lab selected'

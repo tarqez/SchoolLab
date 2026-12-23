@@ -850,11 +850,11 @@ Describe 'SchoolLab' {
                 Should -Invoke Show-Lab -ModuleName SchoolLab -Exactly -Times 1
 
                 $rendered = & (Get-Item Function:\prompt).ScriptBlock
-                $rendered | Should -Match '\[Test lab \(2 PC\)\]'
+                $rendered | Should -Match '\[2 PC\]'
                 $rendered | Should -Match 'PS '
                 try {
                     if ($Host.UI.RawUI.WindowTitle) {
-                        $Host.UI.RawUI.WindowTitle | Should -Be 'SchoolLab - Test lab (2 PC)'
+                        $Host.UI.RawUI.WindowTitle | Should -Be 'SchoolLab - Test lab'
                     }
                 }
                 catch {}
@@ -862,10 +862,10 @@ Describe 'SchoolLab' {
                 New-Lab -Name 'Lab Beta' -ComputerName 'PC03', 'PC04', 'PC05'
                 Select-Lab -Name 'Lab Beta'
                 $rendered2 = & (Get-Item Function:\prompt).ScriptBlock
-                $rendered2 | Should -Match '\[Lab Beta \(3 PC\)\]'
+                $rendered2 | Should -Match '\[3 PC\]'
                 try {
                     if ($Host.UI.RawUI.WindowTitle) {
-                        $Host.UI.RawUI.WindowTitle | Should -Be 'SchoolLab - Lab Beta (3 PC)'
+                        $Host.UI.RawUI.WindowTitle | Should -Be 'SchoolLab - Lab Beta'
                     }
                 }
                 catch {}

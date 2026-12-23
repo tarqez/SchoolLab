@@ -104,7 +104,7 @@ You can add a dedicated **SchoolLab** profile in Windows Terminal (`Ctrl+,` -> *
 }
 ```
 
-The tab title (`SchoolLab - <Lab> (<N> PC)`) and prompt (`[<Lab> (<N> PC)] PS <path>> `) update automatically whenever you switch labs with `Select-Lab`. Use `Invoke-LabCommand` (alias `lab`) to run ad-hoc commands or local `.ps1` scripts across the selected lab:
+The tab title (`SchoolLab - <Lab>`) and prompt (`[<N> PC] PS <path>> `) update automatically whenever you switch labs with `Select-Lab`. Use `Invoke-LabCommand` (alias `lab`) to run ad-hoc commands or local `.ps1` scripts across the selected lab:
 
 ```powershell
 lab { hostname }
