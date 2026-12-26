@@ -11,7 +11,7 @@
 $thisModuleName = [System.IO.Path]::GetFileNameWithoutExtension($MyInvocation.MyCommand.Path)
 
 # Create module directory if not exist
-New-Item -Path $env:APPDATA -Name "$thisModuleName" -ItemType Directory -ErrorAction SilentlyContinue
+$null = New-Item -Path $env:APPDATA -Name "$thisModuleName" -ItemType Directory -ErrorAction SilentlyContinue
 
 # Set path to $HOME\AppData\Roaming\<module name>\config.json
 $configPath = Join-Path -Path $env:APPDATA -ChildPath $thisModuleName 'config.json'
@@ -145,7 +145,7 @@ function Write-LabComputerSummary {
     foreach ($computer in $ComputerName) {
         $byComputer[$computer] = [System.Collections.Generic.List[object]]::new()
     }
-    $progressShown = $false
+    $progressState = @{ Shown = $false }
     try {
         & $ReceiveResult | ForEach-Object {
             $item = $_
@@ -169,14 +169,14 @@ function Write-LabComputerSummary {
                 if (-not $byComputer.Contains($computer)) { $byComputer[$computer] = [System.Collections.Generic.List[object]]::new() }
             }
             elseif ($ShowProgress -and $byComputer[$computer].Count -eq 0) {
-                $progressShown = $true
+                $progressState.Shown = $true
                 $null = Write-Terminal -Text '=' -ForegroundColor Yellow -ProgressLine
             }
             $byComputer[$computer].Add($row)
         }
     }
     finally {
-        if ($progressShown) { $null = Write-Terminal -ProgressLine }
+        if ($progressState.Shown) { $null = Write-Terminal -ProgressLine }
     }
 
     foreach ($computer in $byComputer.Keys) {
@@ -433,6 +433,9 @@ function Select-Lab {
     <#
     .SYNOPSIS
         Select the current lab
+
+    .EXAMPLE
+        Select-Lab -Name 'Lab 1'
     #>
     [CmdletBinding()]
     param(
@@ -471,6 +474,9 @@ function New-Lab {
     <#
     .SYNOPSIS
         Create a new lab
+
+    .EXAMPLE
+        New-Lab -Name 'Lab 1' -ComputerName 'PC01','PC02','PC03'
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -519,6 +525,9 @@ function Remove-Lab {
     <#
     .SYNOPSIS
         Remove a lab
+
+    .EXAMPLE
+        Remove-Lab -Name 'Lab 2'
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -631,6 +640,7 @@ function Update-LabComputerMac {
         }
         catch [Threading.AbandonedMutexException] {
             # WaitOne acquired the mutex after its previous owner exited.
+            Write-Verbose 'Acquired abandoned mutex for MAC configuration update.'
         }
         $ownsMutex = $true
         $latest = Get-Content -LiteralPath $configPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -765,7 +775,7 @@ function Sync-LabComputerDate {
             'Clock synchronization failed.'
         }
         $row = [pscustomobject]@{ ComputerName = 'AdminComputer'; Status = 'Failed'; Detail = $detail; ErrorId = $_.FullyQualifiedErrorId }
-        Write-LabComputerSummary -ComputerName 'AdminComputer' -Result $row
+        Write-LabComputerSummary -ComputerName $row.ComputerName -Result $row
         return
     }
     Invoke-LabComputerCommand -ComputerName $selectedLab.ComputerNames -ArgumentList $currentDate -ShowProgress -ScriptBlock {
@@ -881,7 +891,7 @@ function New-LabUser {
         Create a Standard Lab user with a blank never-expiring password
 
     .EXAMPLE
-        New-LabUser -Name "Alunno"
+        New-LabUser -Name 'Student'
 
     .NOTES
         I just want to clarify the usage of the New-LocalUser cmdlet's switch parameters
@@ -947,7 +957,7 @@ function Remove-LabUser {
         This cmdlet log out the lab user if he is logged in and completely remove it
 
     .EXAMPLE
-        Remove-LabUser -Name "Alunno"
+        Remove-LabUser -Name 'Student'
 
     .NOTES
         Inspiration: https://adamtheautomator.com/powershell-delete-user-profile/
@@ -1000,9 +1010,9 @@ function Set-LabUser {
         Set password and account type for the LabUser specified
 
     .EXAMPLE
-        Set-LabUser -Name "Alunno" -AccountType StandardUser
-        Set-LabUser -Name "Alunno" -ResetPassword
-        Set-LabUser -Name "Alunno" -ResetPassword -AccountType Administrator
+        Set-LabUser -Name 'Student' -AccountType StandardUser
+        Set-LabUser -Name 'Student' -ResetPassword
+        Set-LabUser -Name 'Student' -ResetPassword -AccountType Administrator
 
     .NOTES
         LabUser Administrators can't change the password like standard users

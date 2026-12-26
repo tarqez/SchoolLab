@@ -9,7 +9,7 @@
 @{
 
 # Script module or binary module file associated with this manifest.
-RootModule = '.\SchoolLab.psm1'
+RootModule = 'SchoolLab.psm1'
 
 # Version number of this module.
 ModuleVersion = '2.0.0'
@@ -24,21 +24,21 @@ GUID = '697a9b1b-ebf9-4681-aa3e-88805c709e6f'
 Author = 'tarqez'
 
 # Company or vendor of this module
-CompanyName = 'Unknown'
+CompanyName = 'Ezio Tarquilio'
 
 # Copyright statement for this module
 Copyright = '(c) Ezio Tarquilio. All rights reserved.'
 
 # Description of the functionality provided by this module
 Description = @'
-SchoolLab is a PowerShell module designed to simplify the administration of computer labs with Windows PCs (10 or 11) connected to the same LAN.
+A PowerShell module for managing Windows 10 and 11 computer labs on a local network (LAN) from a single admin workstation, with no Active Directory required.
 
 Key Features:
-- Start, restart, or stop all PCs remotely
-- Synchronize date and time across all PCs
-- Create and manage generic user accounts
-- Update passwords for generic accounts
-- Disconnect users from all PCs
+- Manage multiple named labs from the CLI
+- Power on computers via Wake-on-LAN, restart, shut down, check WinRM connectivity, and sync clocks via NTP
+- Create, update, disconnect, and cleanly remove shared local accounts and profiles
+- Run ad-hoc PowerShell script blocks or local .ps1 scripts across all lab computers (Invoke-LabCommand / lab)
+- Configure a dedicated lab prompt and terminal title (Initialize-LabShell)
 '@
 
 # Minimum version of the PowerShell engine required by this module
@@ -112,7 +112,7 @@ PrivateData = @{
         Tags = @('Windows', 'Lab-management', 'Computer-room', 'Automation', 'Users-management')
 
         # A URL to the license for this module.
-        LicenseUri = 'https://github.com/tarqez/SchoolLab/?tab=MIT-1-ov-file'
+        LicenseUri = 'https://github.com/tarqez/SchoolLab/blob/main/LICENSE'
 
         # A URL to the main website for this project.
         ProjectUri = 'https://github.com/tarqez/SchoolLab'
@@ -125,6 +125,8 @@ PrivateData = @{
 [2.0.0] - 2026-12-21
 Breaking Changes
 - Renamed module from WindowsLab to SchoolLab (new module GUID, config path moved to %APPDATA%\SchoolLab\config.json, shell title updated from WinLab to SchoolLab).
+- Replaced the `Set-LabPcName` GUI with CLI-based lab management (`New-Lab`, `Show-Lab`, `Select-Lab`, `Remove-Lab`, `Show-LabComputer`).
+- Removed `Deploy-Item` and scheduled shutdown tasks (replaced by ad-hoc execution via `Invoke-LabCommand` / `lab`).
 - Standardized command names on Microsoft PowerShell naming guidelines:
   - `*-LabPc*` -> `*-LabComputer*` (`Show-LabComputer`, `Start-LabComputer`, `Stop-LabComputer`, `Restart-LabComputer`, `Sync-LabComputerDate`, `Test-LabComputerWinRm`).
   - `Disconnect-User` -> `Disconnect-LabUser`.
@@ -135,14 +137,18 @@ Breaking Changes
 - Moved `Get-SelectedLab` to a private helper (`Get-LabSelection`) and stopped exporting module variables (`VariablesToExport = @()`).
 
 Added
-- Added `SupportsShouldProcess` (`-WhatIf`/`-Confirm`) to `New-Lab`, `Remove-Lab`, and `Update-LabComputerMac`.
+- Added `Initialize-LabShell` to configure a dynamic SchoolLab prompt and terminal window/tab title.
+- Added `Invoke-LabCommand` (alias `lab`) to run ad-hoc script blocks or local `.ps1` scripts across lab computers, with optional ordered `-Summary` output.
+- Added CLI lab management commands: `New-Lab`, `Show-Lab`, `Select-Lab`, `Remove-Lab`, `Show-LabComputer`.
+- Added `SupportsShouldProcess` (`-WhatIf`/`-Confirm`) across state-changing commands.
+- Added unified WinRM error diagnostics, ordered per-computer reporting with live progress markers, and on-demand UAC elevation in `Sync-LabComputerDate`.
 
 Changed
 - Extracted `Write-Terminal` into `Private/Write-Terminal.ps1` with a generic `Private/` + `Public/` loader in `SchoolLab.psm1`.
 - Aligned terminology (`LabComputer`, `AdminComputer`), internal variable casing, and comment-based help.
 - Removed unused `selectedTab.ico`.
 
-[1.1.1.] - 2024-11-18
+[1.1.1] - 2024-11-18
 Fixed
 - Rename-TaskPath cmdlet issue on non-English systems by removing dependency on English output from schtasks.exe.
 
@@ -195,9 +201,6 @@ Initial Release
 
         # Flag to indicate whether the module requires explicit user acceptance for install/update/save
         # RequireLicenseAcceptance = $false
-
-        # External dependent modules of this module
-        ExternalModuleDependencies = @('NtpTime')
 
     } # End of PSData hashtable
 
