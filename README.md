@@ -1,99 +1,148 @@
-# SchoolLab PowerShell Module
+# SchoolLab
 
-SchoolLab lets a **LabAdmin** manage Windows 10 and 11 computers on the same LAN from one **AdminComputer**. A **LabComputer** is a computer in the selected lab. A **LabUser** is a local account, such as `Student`, that the administrator manages across those PCs.
+A PowerShell module for managing Windows 10 and 11 computer labs on a local network (LAN) from a single admin workstation. Built for school computer labs in a workgroup environment (no Active Directory required), it also fits training rooms, libraries, and small office workstation fleets with similar needs.
 
-## Prepare the lab
+## Key Features
 
-On each LabComputer, set the lab network profile to **Private** and enable PowerShell remoting from an elevated Windows PowerShell session. Use computer names that the AdminComputer can resolve.
+- **Lab Management**: Create, switch between, and remove multiple named labs.
+- **Computer Management**: Power on an entire lab via wired Wake-on-LAN (WoL), shut down or restart all computers, check that each computer is reachable, sync clocks with online time, and run ad-hoc PowerShell commands or `.ps1` scripts across all lab computers.
+- **Shared Account Management**: Create shared local accounts (such as `Student`) across all lab computers, reset their passwords or roles (`StandardUser` / `Administrator`), log off active sessions, and cleanly remove them along with their Windows profiles.
 
-```powershell
-Enable-PSRemoting
-```
+## Lab Setup
 
-For the workgroup setup used in this project, create a local administrator account on each PC with the same username and password. Sign in on the AdminComputer with that account. Add the LabComputer names to the AdminComputer's trusted hosts from an elevated Windows PowerShell session, using your lab's names in the command below.
+1. **Create a local administrator account** (e.g., `LabAdmin`) with the same username and password on the admin workstation and on every lab computer. SchoolLab uses this account to connect to the lab computers, so choose a strong password.
+2. **Use clear computer names** for the lab computers (for example, `PC01`, `PC02`, `PC03`) so the admin can easily add them to a lab and read results in the terminal.
+3. **Prepare the admin workstation and each lab computer**: install PowerShell 7.1 or later, set the network profile to **Private** (Settings -> Network & Internet), open PowerShell 7 as administrator, and enable PowerShell Remoting:
 
-```powershell
-Set-Item WSMan:\localhost\Client\TrustedHosts -Value 'PC01,PC02,PC03' -Concatenate
-```
+   ```powershell
+   Enable-PSRemoting
+   ```
 
-The optional setup script uses WinGet to install PowerShell 7, sets network profiles to Private and enables remoting when it finds a single private connection. Run it on each PC from the repository root in an elevated Windows PowerShell session. [GettingLabReady.ps1](GettingLabReady.ps1)
+4. **Configure the admin workstation**: sign in with the local administrator account, open PowerShell 7 as administrator, and add your lab computer names to `TrustedHosts`:
 
-```powershell
-.\GettingLabReady.ps1
-```
+   ```powershell
+   Set-Item WSMan:\localhost\Client\TrustedHosts -Value 'PC01,PC02,PC03' -Concatenate
+   ```
 
-## Load the module on the AdminComputer
+## Installation
 
-Open **PowerShell 7.1 or later**. Administrator privileges on the AdminComputer are only required for the initial setup (`GettingLabReady.ps1` / `TrustedHosts`); `Sync-LabComputerDate` automatically prompts for elevation if needed to update the AdminComputer's local clock. To use the version in this repository, run these commands from its root directory. The module manifest requires `NtpTime` 1.1 or later.
-
-```powershell
-Install-Module -Name NtpTime -MinimumVersion 1.1 -Scope CurrentUser
-Import-Module .\SchoolLab\SchoolLab.psd1
-Get-Command -Module SchoolLab
-```
-
-To install the release published on PowerShell Gallery, use `Install-Module -Name SchoolLab -Scope CurrentUser`. [SchoolLab on PowerShell Gallery](https://www.powershellgallery.com/packages/SchoolLab)
-
-## Create and select a lab
+Sign in with the local administrator account on the **admin workstation** and install [SchoolLab](https://www.powershellgallery.com/packages/SchoolLab) using **PowerShell 7.1 or later**:
 
 ```powershell
-New-Lab -Name 'Language Lab' -ComputerName 'PC01','PC02','PC03'
-Select-Lab -Name 'Language Lab'
-Show-LabComputer
-Test-LabComputerWinRm
+Install-Module -Name SchoolLab -Scope CurrentUser
+Get-Command -Module SchoolLab   # lists all SchoolLab commands
 ```
 
-`New-Lab` selects the first lab automatically. Use `Select-Lab` to switch between labs. The AdminComputer stores the inventory, MAC addresses and selection for the current Windows user in `%APPDATA%\SchoolLab\config.json`.
+The required [NtpTime](https://www.powershellgallery.com/packages/NtpTime) (1.1+) dependency is installed automatically.
 
-## Available commands
+## Quick Start
 
-| Command | What it does |
+Start a dedicated SchoolLab session on the admin workstation:
+
+```powershell
+Initialize-LabShell
+```
+
+Create your first lab:
+
+```powershell
+New-Lab -Name 'Lab 1' -ComputerName 'PC01','PC02','PC03'
+```
+
+Power on `PC01`, `PC02`, and `PC03` manually, then verify they are reachable and collect their Ethernet MAC addresses (required later to power on the entire lab with `Start-LabComputer`):
+
+```powershell
+Test-LabComputerWinRm   # checks that each PC is reachable
+Update-LabComputerMac   # collects Ethernet MAC addresses
+Show-LabComputer        # shows the lab's PCs and saved MACs
+```
+
+The first lab you create is selected automatically. If you create more labs, switch between them:
+
+```powershell
+Select-Lab -Name 'Lab 2'
+```
+
+## Commands
+
+#### Lab Management
+
+| Command | Description |
 | --- | --- |
 | `New-Lab` | Creates a named lab with an ordered list of computer names. |
-| `Show-Lab` | Lists the labs and marks the selected one. |
+| `Show-Lab` | Lists configured labs and marks the active one. |
 | `Select-Lab` | Selects a lab by name. |
-| `Show-LabComputer` | Lists the selected lab's computers and saved MAC addresses. |
 | `Remove-Lab` | Removes a lab from the inventory. Select another lab first if the one to remove is active. |
-| `Test-LabComputerWinRm` | Checks whether each LabComputer answers a WinRM identification request. |
-| `Update-LabComputerMac` | Saves the MAC address when it finds one active Ethernet adapter. Keeps the previous address if discovery fails or is ambiguous. |
-| `Start-LabComputer` | Sends a Wake-on-LAN packet for each PC with a saved MAC address. Enable wired Wake-on-LAN on the LabComputers and run `Update-LabComputerMac` while they are online. |
-| `Stop-LabComputer` | Forces an immediate shutdown on each LabComputer (`Stop-Computer -Force`). |
-| `Restart-LabComputer` | Forces an immediate restart on each LabComputer and waits for them to come back online (`Restart-Computer -Force -Wait`). |
-| `Sync-LabComputerDate` | Sets the AdminComputer clock from NTP (prompting for elevation if needed), then sends that time to the LabComputers. |
-| `Disconnect-LabUser` | Logs off the user sessions found on each LabComputer. |
-| `New-LabUser` | Creates a local standard account with a blank, non-expiring password. |
-| `Set-LabUser` | Changes a LabUser's password, account type (`StandardUser` or `Administrator`), or both. |
-| `Remove-LabUser` | Logs off the named user's sessions, removes the local account, then removes its Windows profile if present. |
-| `Initialize-LabShell` | Displays labs with `Show-Lab` and configures the `SchoolLab` dynamic prompt and tab title. |
-| `Invoke-LabCommand` | Runs a script block or local `.ps1` script across the selected lab's PCs (alias `lab`). Use `-Summary` for ordered per-PC output. |
+| `Show-LabComputer` | Lists the active lab's computers and saved MAC addresses. |
 
-To preview an account change, use `-WhatIf`. When you run the change, the AdminComputer prompts once for the new password.
+#### Computer Management
+
+| Command | Description |
+| --- | --- |
+| `Start-LabComputer` | Sends a Wake-on-LAN packet to each computer with a saved MAC address. Requires wired Wake-on-LAN enabled in each lab computer's BIOS/UEFI and MAC addresses collected with `Update-LabComputerMac`. |
+| `Stop-LabComputer` | Forces an immediate shutdown on each lab computer. |
+| `Restart-LabComputer` | Forces an immediate restart on each lab computer and waits for it to come back online. |
+| `Test-LabComputerWinRm` | Checks that each lab computer is reachable and ready to be managed (via WinRM). |
+| `Sync-LabComputerDate` | Syncs the admin workstation clock with online time (prompting for elevation automatically if needed), then pushes that time to the lab computers. |
+
+#### Shared Account Management
+
+| Command | Description |
+| --- | --- |
+| `New-LabUser` | Creates a shared local standard account with a blank, non-expiring password. Set a password later with `Set-LabUser` if needed. |
+| `Set-LabUser` | Resets a shared local account's password, changes its account type (`StandardUser` or `Administrator`), or both. |
+| `Remove-LabUser` | Logs off any sessions of the specified shared local account, removes the account, and deletes its Windows profile if present. |
+| `Disconnect-LabUser` | Logs off all signed-in users on each lab computer. |
+
+## More Details
+
+#### Initializing the Lab Shell (`Initialize-LabShell`)
+
+`Initialize-LabShell` prepares the current PowerShell session for working with SchoolLab:
+
+- Lists your configured labs (`Show-Lab`).
+- Sets a dynamic prompt (`[<N> PC] PS <path>> ` in yellow when a lab is active, or `[no lab selected]` in red) and updates the terminal window or tab title (`SchoolLab - <Lab>`).
+- Updates both automatically whenever you create or switch labs with `New-Lab` or `Select-Lab`.
+
+This applies to the current PowerShell session only—run `Initialize-LabShell` in each new session, or automate it with the [Windows Terminal Profile](#windows-terminal-profile-optional) below.
+
+#### Running Ad-Hoc Commands (`Invoke-LabCommand`)
+
+Use `Invoke-LabCommand` (or its short alias `lab`) to run any PowerShell script block or a `.ps1` script stored on the admin workstation across every computer in the active lab:
 
 ```powershell
-Set-LabUser -Name Student -ResetPassword -AccountType StandardUser -WhatIf
+lab { hostname }             # runs a command on every PC in the active lab
+lab -FilePath .\script.ps1   # runs a script stored on the admin workstation
+lab { hostname } -Summary    # shows ordered per-computer output
 ```
 
-## Read the results
+Use `-Summary` for ordered per-computer output, `-ArgumentList` to pass arguments to a script, or `-ComputerName` to target specific computers.
 
-In an interactive terminal that supports in-place updates, the AdminComputer shows one yellow `=` per LabComputer on the same line. `Sync-LabComputerDate`, `Disconnect-LabUser`, `New-LabUser`, `Remove-LabUser` and `Set-LabUser` add the marker when the first result for a PC arrives. `Test-LabComputerWinRm` and `Update-LabComputerMac` add it as each LabComputer check finishes, including timeouts and failures. The line clears before the ordered summary appears.
+#### Wake-on-LAN & MAC Address Discovery (`Update-LabComputerMac`)
 
-The AdminComputer groups replies in the order shown by `Show-LabComputer`. Each line gives the computer name, status and detail. When a command has multiple steps, such as changing a password and a role, each step can have its own result.
+`Start-LabComputer` powers on lab computers using Wake-on-LAN (WoL). The computers must be connected via wired Ethernet on the same local network as the admin workstation. To set it up:
+
+1. Enable wired **Wake-on-LAN** in each lab computer's BIOS/UEFI settings.
+2. In each lab computer's network adapter settings (Device Manager -> adapter -> **Power Management**), enable **Allow this device to wake the computer**. Windows **Fast Startup** may also prevent Wake-on-LAN after a full shutdown; disable it if computers don't wake up.
+3. While the lab computers are powered on, run `Update-LabComputerMac` to discover and save their Ethernet MAC addresses:
+
+   ```powershell
+   Update-LabComputerMac
+   ```
+
+`Update-LabComputerMac` saves the MAC address whenever it finds a single active Ethernet adapter. If a computer is offline or discovery is ambiguous, its previously saved MAC address is kept intact.
+
+#### Configuration Storage
+
+The lab inventory, saved MAC addresses, and active lab selection are stored per Windows user on the admin workstation in:
 
 ```text
-PC01 OK WinRM responded.
-PC02 Failed Access denied. (0x80070005)
-PC03 No response WinRM connection failed. (0x80338012)
+%APPDATA%\SchoolLab\config.json
 ```
 
-`No response` means the AdminComputer received no result from that LabComputer. When Windows supplies a cause, the summary includes it and, when available, the diagnostic code. `Wake-on-LAN packet sent.` describes the action that `Start-LabComputer` could confirm.
+## Windows Terminal Profile (Optional)
 
-`Remove-LabUser` reports one removal result per LabComputer. If it logs off a session, the same line mentions the logoff before the account result.
-
-`Stop-LabComputer` and `Restart-LabComputer` run `Stop-Computer -Force` and `Restart-Computer -Force -Wait` directly, leaving PowerShell's native output and errors untouched instead of printing the summary table.
-
-## Windows Terminal profile (SchoolLab)
-
-You can add a dedicated **SchoolLab** profile in Windows Terminal (`Ctrl+,` -> **Open JSON file**) that imports the installed module and starts `Initialize-LabShell`:
+Using **Windows Terminal** is optional, though recommended where available. You can add a dedicated **SchoolLab** profile (`Ctrl+,` -> **Open JSON file**, then paste it into the `profiles` -> `list` section) to automatically import the module and run `Initialize-LabShell` whenever you open a new tab:
 
 ```json
 {
@@ -104,21 +153,10 @@ You can add a dedicated **SchoolLab** profile in Windows Terminal (`Ctrl+,` -> *
 }
 ```
 
-The tab title (`SchoolLab - <Lab>`) and prompt (`[<N> PC] PS <path>> `) update automatically whenever you switch labs with `Select-Lab`. Use `Invoke-LabCommand` (alias `lab`) to run ad-hoc commands or local `.ps1` scripts across the selected lab:
-
-```powershell
-lab { hostname }
-lab -FilePath .\script.ps1
-lab { hostname } -Summary
-```
-
-When developing locally from the repository, reload the local module manually in the same tab:
-
-```powershell
-Remove-Module SchoolLab
-Import-Module .\SchoolLab\SchoolLab.psd1
-```
-
-## Usage note
+## Usage Note
 
 I developed and actively use this module to manage computer labs at the school where I work as an IT assistant.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
