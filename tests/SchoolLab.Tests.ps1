@@ -35,6 +35,7 @@ Describe 'SchoolLab' {
             @{ Command = 'Show-Lab'; Options = @{} }
             @{ Command = 'Show-LabComputer'; Options = @{} }
             @{ Command = 'Select-Lab'; Options = @{ Name = 'Empty' } }
+            @{ Command = 'Set-Lab'; Options = @{ Name = 'Empty'; ComputerName = 'PC01' } }
             @{ Command = 'Remove-Lab'; Options = @{ Name = 'Empty' } }
             @{ Command = 'Update-LabComputerMac'; Options = @{} }
             @{ Command = 'Test-LabComputerWinRm'; Options = @{} }
@@ -88,6 +89,121 @@ Describe 'SchoolLab' {
             $saved = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
             ($saved.Labs.Name -contains 'Second lab') | Should -BeTrue
         }
+
+        It 'exports Set-Lab from the module' {
+            (Get-Module SchoolLab).ExportedFunctions.Keys | Should -Contain 'Set-Lab'
+        }
+
+        It 'Set-Lab -WhatIf leaves config.json unchanged without prompting' {
+            Write-TestLab @('PC01', 'PC02') @('02-00-00-00-00-01', '02-00-00-00-00-02')
+            Import-Module $manifest -Force
+            Mock Write-Terminal -ModuleName SchoolLab {}
+            $before = Get-Content -LiteralPath $configFile -Raw
+
+            Set-Lab -Name 'Test lab' -ComputerName 'PC03', 'PC04' -WhatIf
+
+            (Get-Content -LiteralPath $configFile -Raw) | Should -BeExactly $before
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+        }
+
+        It 'Set-Lab reports an error and does not modify config.json when the lab does not exist' {
+            Write-TestLab @('PC01') @('02-00-00-00-00-01')
+            Import-Module $manifest -Force
+            Mock Write-Terminal -ModuleName SchoolLab {}
+            $before = Get-Content -LiteralPath $configFile -Raw
+
+            Set-Lab -Name 'Missing lab' -ComputerName 'PC02'
+
+            (Get-Content -LiteralPath $configFile -Raw) | Should -BeExactly $before
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
+                $Text[0] -eq 'Lab does not exist'
+            }
+        }
+
+        It 'Set-Lab rejects an empty or separator-only computer list without modifying config.json' {
+            Write-TestLab @('PC01') @('02-00-00-00-00-01')
+            Import-Module $manifest -Force
+            Mock Write-Terminal -ModuleName SchoolLab {}
+            $before = Get-Content -LiteralPath $configFile -Raw
+
+            Set-Lab -Name 'Test lab' -ComputerName ' , ', '   '
+
+            (Get-Content -LiteralPath $configFile -Raw) | Should -BeExactly $before
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
+                $Text[0] -eq 'At least one computer name is required'
+            }
+        }
+
+        It 'Set-Lab trims, deduplicates case-insensitively, clears MACs with -Confirm:$false, and updates session state for the current lab' {
+            Write-TestLab @('PC01', 'PC02') @('02-00-00-00-00-01', '02-00-00-00-00-02')
+            Import-Module $manifest -Force
+            Mock Write-Terminal -ModuleName SchoolLab {}
+
+            Set-Lab -Name 'Test lab' -ComputerName ' PC02, pc02 , PC01 ', 'PC02' -Confirm:$false
+
+            $saved = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+            $saved.Labs[0].ComputerNames | Should -BeExactly @('PC02', 'PC01')
+            @($saved.Labs[0].ComputerMacs).Count | Should -Be 0
+
+            Show-LabComputer
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
+                $Text[0] -eq 'PC02' -and $Text[1] -eq 'MAC address missing'
+            }
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
+                $Text[0] -eq 'PC01' -and $Text[1] -eq 'MAC address missing'
+            }
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
+                ($Text -join ' ') -like 'Saved MAC addresses were cleared. Run Update-LabComputerMac*'
+            }
+        }
+
+        It 'Set-Lab updates a lab with no saved MAC addresses without prompting for confirmation' {
+            Write-TestLab @('PC01') @()
+            Import-Module $manifest -Force
+            Mock Write-Terminal -ModuleName SchoolLab {}
+
+            Set-Lab -Name 'Test lab' -ComputerName 'PC02'
+
+            $saved = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+            $saved.Labs[0].ComputerNames | Should -BeExactly @('PC02')
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
+                ($Text -join ' ') -like 'No MAC addresses are saved yet. Run Update-LabComputerMac*'
+            }
+        }
+
+        It 'Set-Lab updates a non-current lab without changing SelectedLab and works on in-memory hashtables from New-Lab' {
+            New-Lab -Name 'First lab' -ComputerName 'PC01'
+            New-Lab -Name 'Second lab' -ComputerName 'PC02'
+
+            Set-Lab -Name 'Second lab' -ComputerName 'PC10, PC11'
+
+            $saved = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+            $saved.SelectedLab | Should -Be 0
+            $saved.Labs[0].ComputerNames | Should -BeExactly @('PC01')
+            $saved.Labs[1].ComputerNames | Should -BeExactly @('PC10', 'PC11')
+            @($saved.Labs[1].ComputerMacs).Count | Should -Be 0
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
+                ($Text -join ' ') -like "*Select-Lab -Name 'Second lab'*"
+            }
+        }
+
+        It 'keeps config.json and session state unchanged when atomic write fails in <Command>' -ForEach @(
+            @{ Command = 'New-Lab';    Options = @{ Name = 'Third lab'; ComputerName = 'PC09' } }
+            @{ Command = 'Select-Lab'; Options = @{ Name = 'Second lab' } }
+            @{ Command = 'Set-Lab';    Options = @{ Name = 'Second lab'; ComputerName = 'PC09' } }
+            @{ Command = 'Remove-Lab'; Options = @{ Name = 'Second lab' } }
+        ) {
+            New-Lab -Name 'First lab' -ComputerName 'PC01'
+            New-Lab -Name 'Second lab' -ComputerName 'PC02'
+            $before = Get-Content -LiteralPath $configFile -Raw
+            Mock Set-Content -ModuleName SchoolLab { throw 'Simulated atomic write failure' }
+
+            { & $Command @Options } | Should -Throw '*Simulated atomic write failure*'
+
+            (Get-Content -LiteralPath $configFile -Raw) | Should -BeExactly $before
+            (& (Get-Module SchoolLab) { $script:selectedLab.Name }) | Should -Be 'First lab'
+            (& (Get-Module SchoolLab) { $script:config.Labs.Count }) | Should -Be 2
+        }
     }
 
     Context 'PC and account operations' {
@@ -136,30 +252,137 @@ Describe 'SchoolLab' {
             Should -Invoke Invoke-Command -ModuleName SchoolLab -Exactly -Times 1
         }
 
-        It 'stops selected lab PCs directly with Stop-Computer -Force and preserves natural output' {
-            Mock Write-Terminal -ModuleName SchoolLab { throw 'Unexpected summary output' }
-            Mock Stop-Computer -ModuleName SchoolLab {
-                'Natural stop output'
-            }
+        It 'stops selected lab PCs with Stop-Computer -Force and prints unified summary rows' {
+            Mock Write-Terminal -ModuleName SchoolLab { $Text -join ' | ' }
+            Mock Stop-Computer -ModuleName SchoolLab {}
             $result = @(Stop-LabComputer)
-            $result | Should -BeExactly @('Natural stop output')
+            $result | Should -BeExactly @(
+                'PC01 | OK | Shutdown command sent.'
+                'PC02 | OK | Shutdown command sent.'
+            )
             Should -Invoke Invoke-Command -ModuleName SchoolLab -Exactly -Times 0
             Should -Invoke Stop-Computer -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
                 ($ComputerName -join ',') -eq 'PC01,PC02' -and $Force -and ($Confirm -eq $false)
             }
         }
 
-        It 'restarts selected lab PCs directly with Restart-Computer -Force -Wait and preserves natural output' {
-            Mock Write-Terminal -ModuleName SchoolLab { throw 'Unexpected summary output' }
-            Mock Restart-Computer -ModuleName SchoolLab {
-                'Natural restart output'
+        It 'restarts selected lab PCs with Restart-Computer -Force, waits via WinRM polling, and prints unified summary rows' {
+            Mock Write-Terminal -ModuleName SchoolLab { $Text -join ' | ' }
+            Mock Restart-Computer -ModuleName SchoolLab {}
+            Mock Wait-LabComputerRestart -ModuleName SchoolLab {
+                foreach ($pc in $ComputerName) {
+                    [pscustomobject]@{
+                        ComputerName = $pc
+                        Status       = 'OK'
+                        Detail       = 'Restarted and back online.'
+                    }
+                }
             }
             $result = @(Restart-LabComputer)
-            $result | Should -BeExactly @('Natural restart output')
+            $result | Should -BeExactly @(
+                'PC01 | OK | Restarted and back online.'
+                'PC02 | OK | Restarted and back online.'
+            )
             Should -Invoke Invoke-Command -ModuleName SchoolLab -Exactly -Times 0
             Should -Invoke Restart-Computer -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
-                ($ComputerName -join ',') -eq 'PC01,PC02' -and $Force -and $Wait -and ($Confirm -eq $false)
+                ($ComputerName -join ',') -eq 'PC01,PC02' -and $Force -and (-not $Wait) -and ($Confirm -eq $false)
             }
+            Should -Invoke Wait-LabComputerRestart -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
+                ($ComputerName -join ',') -eq 'PC01,PC02'
+            }
+        }
+
+        It 'attributes per-PC errors in <Command> and marks remaining PCs OK' -ForEach @(
+            @{ Command = 'Stop-LabComputer';    TargetCmdlet = 'Stop-Computer';    OkDetail = 'Shutdown command sent.' }
+            @{ Command = 'Restart-LabComputer'; TargetCmdlet = 'Restart-Computer'; OkDetail = 'Restarted and back online.' }
+        ) {
+            Mock Write-Terminal -ModuleName SchoolLab { $Text -join ' | ' }
+            Mock $TargetCmdlet -ModuleName SchoolLab {
+                Write-Error -Message 'Access denied' -ErrorId AccessDenied -Category PermissionDenied -TargetObject 'PC02' -ErrorAction Continue
+            }
+            Mock Wait-LabComputerRestart -ModuleName SchoolLab {
+                foreach ($pc in $ComputerName) {
+                    [pscustomobject]@{
+                        ComputerName = $pc
+                        Status       = 'OK'
+                        Detail       = 'Restarted and back online.'
+                    }
+                }
+            }
+            @(& $Command) | Should -BeExactly @(
+                "PC01 | OK | $OkDetail"
+                'PC02 | Failed | Access denied. (AccessDenied)'
+            )
+            if ($Command -eq 'Restart-LabComputer') {
+                Should -Invoke Wait-LabComputerRestart -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
+                    ($ComputerName -join ',') -eq 'PC01'
+                }
+            }
+        }
+
+        It 'Wait-LabComputerRestart reports OK after offline-to-online transition and No response on timeout' {
+            InModuleScope SchoolLab {
+                $script:probes = @{ PC01 = 0; PC02 = 0 }
+                Mock Start-Sleep {}
+                Mock Test-WSMan {
+                    $script:probes[$ComputerName]++
+                    if ($ComputerName -eq 'PC02') {
+                        throw 'WinRM unreachable'
+                    }
+                    if ($script:probes[$ComputerName] -eq 1) {
+                        throw 'Going down'
+                    }
+                    [pscustomobject]@{ wsmid = 'ok' }
+                }
+
+                $rows = @(Wait-LabComputerRestart -ComputerName 'PC01', 'PC02' -TimeoutSeconds 1 -OfflineGraceSeconds 1 -OfflinePollSeconds 0 -PollIntervalSeconds 0)
+                $rows.Count | Should -Be 2
+                $rows[0].ComputerName | Should -Be 'PC01'
+                $rows[0].Status | Should -Be 'OK'
+                $rows[0].Detail | Should -Be 'Restarted and back online.'
+                $rows[1].ComputerName | Should -Be 'PC02'
+                $rows[1].Status | Should -Be 'No response'
+                $rows[1].Detail | Should -Be 'Timed out waiting for computer to come back online.'
+                $rows[1].ErrorId | Should -Be 'OperationTimeout'
+            }
+        }
+
+        It 'classifies RestartcomputerFailed WS-Management OperationTimeout message as WinRM request timed out' {
+            InModuleScope SchoolLab {
+                $record = [System.Management.Automation.ErrorRecord]::new(
+                    [InvalidOperationException]::new('Failed to restart the computer PC01 with the following error message: The WS-Management service cannot complete the operation within the time specified in OperationTimeout..'),
+                    'RestartcomputerFailed', 'InvalidOperation', $null)
+                $row = Get-LabWinRmError -ErrorRecord $record -ComputerName 'PC01'
+                $row.ComputerName | Should -Be 'PC01'
+                $row.Status | Should -Be 'No response'
+                $row.Detail | Should -Be 'WinRM request timed out.'
+            }
+        }
+
+        It 'attributes power action error by message when TargetObject is absent or unmatched' {
+            Mock Write-Terminal -ModuleName SchoolLab { $Text -join ' | ' }
+            Mock Stop-Computer -ModuleName SchoolLab {
+                $record = [System.Management.Automation.ErrorRecord]::new(
+                    [InvalidOperationException]::new('Cannot connect to computer PC02 over WinRM.'),
+                    'CannotConnect', 'ConnectionError', $null)
+                Write-Error -ErrorRecord $record -ErrorAction Continue
+            }
+            @(Stop-LabComputer) | Should -BeExactly @(
+                'PC01 | OK | Shutdown command sent.'
+                'PC02 | No response | WinRM connection failed. (CannotConnect)'
+            )
+        }
+
+        It 'does not emit false OK rows when a power action throws an unattributed batch error' {
+            Mock Write-Terminal -ModuleName SchoolLab { $Text -join ' | ' }
+            Mock Restart-Computer -ModuleName SchoolLab {
+                throw 'Unexpected batch transport failure'
+            }
+            @(Restart-LabComputer) | Should -BeExactly @(
+                'PC01 | No response'
+                'PC02 | No response'
+                '[WinRM] | Failed | Remote command failed.'
+            )
         }
 
         It 'elevates Set-Date via RunAs when AdminComputer clock update lacks privileges and continues to LabComputers' {
@@ -991,6 +1214,373 @@ Describe 'SchoolLab' {
                 Should -Invoke Invoke-Command -ModuleName SchoolLab -Exactly -Times 0
                 Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
             }
+        }
+    }
+
+    Context 'Structured output (-PassThru)' {
+        BeforeEach {
+            Write-TestLab @('PC03', 'desk.lab.test', 'PC02') @('02-00-00-00-00-03', $null, 'invalid')
+            Import-Module $manifest -Force
+            Mock Write-Terminal -ModuleName SchoolLab { throw "Unexpected Write-Terminal call: $($Text -join ' | ')" }
+        }
+
+        It 'streams structured objects in arrival order with clean Detail, normalized ErrorId, trailing No response, and JSON round-trip' {
+            Mock Invoke-Command -ModuleName SchoolLab {
+                [pscustomobject]@{ PSComputerName = 'DESK.LAB.TEST'; Status = 'OK'; Detail = 'First task.' }
+                Write-Error -Message 'Connection lost after reply' -ErrorId 'PSSessionStateBroken,Microsoft.PowerShell.Commands.InvokeCommandCommand' -TargetObject 'DESK.LAB.TEST' -ErrorAction Continue
+                Write-Error -Message 'Localized access error' -ErrorId 'AccessDenied,SomeCommand' -Category PermissionDenied -TargetObject 'PC03' -ErrorAction Continue
+            }
+
+            $rows = @(Disconnect-LabUser -PassThru)
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+            $rows.Count | Should -Be 4
+
+            foreach ($row in $rows) {
+                $row | Should -BeOfType [pscustomobject]
+                ($row.PSObject.Properties.Name -join ',') | Should -Be 'ComputerName,Status,Detail,ErrorId'
+            }
+
+            $rows[0].ComputerName | Should -Be 'desk.lab.test'
+            $rows[0].Status | Should -Be 'OK'
+            $rows[0].Detail | Should -Be 'First task.'
+            $rows[0].ErrorId | Should -BeNullOrEmpty
+
+            $rows[1].ComputerName | Should -Be 'desk.lab.test'
+            $rows[1].Status | Should -Be 'Failed'
+            $rows[1].Detail | Should -Be 'WinRM connection failed.'
+            $rows[1].ErrorId | Should -Be 'PSSessionStateBroken'
+
+            $rows[2].ComputerName | Should -Be 'PC03'
+            $rows[2].Status | Should -Be 'Failed'
+            $rows[2].Detail | Should -Be 'Access denied.'
+            $rows[2].ErrorId | Should -Be 'AccessDenied'
+
+            $rows[3].ComputerName | Should -Be 'PC02'
+            $rows[3].Status | Should -Be 'No response'
+            $rows[3].Detail | Should -BeNullOrEmpty
+            $rows[3].ErrorId | Should -BeNullOrEmpty
+
+            $parsed = @($rows | ForEach-Object { $_ | ConvertTo-Json -Compress | ConvertFrom-Json })
+            $parsed.Count | Should -Be 4
+            $parsed[0].ComputerName | Should -Be 'desk.lab.test'
+            $parsed[2].ErrorId | Should -Be 'AccessDenied'
+            $parsed[3].Status | Should -Be 'No response'
+        }
+
+        It 'Write-LabComputerSummary -PassThru emits each item before ReceiveResult completes' {
+            $events = [System.Collections.Generic.List[string]]::new()
+            InModuleScope SchoolLab -Parameters @{ Events = $events } {
+                param($Events)
+                Write-LabComputerSummary -ComputerName 'PC01', 'PC02' -PassThru -ReceiveResult {
+                    $Events.Add('Produce PC02')
+                    [pscustomobject]@{ ComputerName = 'PC02'; Status = 'OK'; Detail = 'Ready.' }
+                    $Events.Add('Produce PC01')
+                    [pscustomobject]@{ ComputerName = 'PC01'; Status = 'OK'; Detail = 'Ready.' }
+                } | ForEach-Object {
+                    $Events.Add("Emit $($_.ComputerName)")
+                }
+            }
+            $events.ToArray() | Should -BeExactly @(
+                'Produce PC02'
+                'Emit PC02'
+                'Produce PC01'
+                'Emit PC01'
+            )
+        }
+
+        It 'Wait-LabComputerRestart streams each PC as soon as WinRM comes back online' {
+            $events = [System.Collections.Generic.List[string]]::new()
+            InModuleScope SchoolLab -Parameters @{ Events = $events } {
+                param($Events)
+                $script:attempts = @{ PC01 = 0; PC02 = 0 }
+                Mock Start-Sleep {}
+                Mock Test-WSMan {
+                    $script:attempts[$ComputerName]++
+                    $Events.Add("Probe $ComputerName #$($script:attempts[$ComputerName])")
+                    if ($ComputerName -eq 'PC01' -and $script:attempts['PC01'] -le 1) {
+                        throw 'Going down'
+                    }
+                    if ($ComputerName -eq 'PC02' -and $script:attempts['PC02'] -le 2) {
+                        throw 'Still rebooting'
+                    }
+                    [pscustomobject]@{ wsmid = 'ok' }
+                }
+                Wait-LabComputerRestart -ComputerName 'PC01', 'PC02' -TimeoutSeconds 5 -OfflineGraceSeconds 0 -OfflinePollSeconds 0 -PollIntervalSeconds 0 |
+                    ForEach-Object { $Events.Add("Emit $($_.ComputerName):$($_.Status)") }
+            }
+            $firstEmit = $events.IndexOf('Emit PC01:OK')
+            $secondProbe = $events.IndexOf('Probe PC02 #2')
+            $firstEmit | Should -BeGreaterThan -1
+            $secondProbe | Should -BeGreaterThan -1
+            $firstEmit | Should -BeLessThan $secondProbe
+            $events | Should -Contain 'Emit PC02:OK'
+        }
+
+        It 'Test-LabComputerWinRm -PassThru emits structured probe results without Write-Terminal' {
+            InModuleScope SchoolLab {
+                function script:Test-WSMan {
+                    [CmdletBinding()] param($ComputerName)
+                    if ($ComputerName -eq 'desk.lab.test') {
+                        Write-Error -Message 'Timed out' -ErrorId WinRMOperationTimeout -ErrorAction Stop
+                    }
+                    [pscustomobject]@{ ProtocolVersion = 'test' }
+                }
+            }
+
+            $rows = @(Test-LabComputerWinRm -PassThru)
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+            $rows.Count | Should -Be 3
+            $rows[0].ComputerName | Should -Be 'PC03'
+            $rows[0].Status | Should -Be 'OK'
+            $rows[1].ComputerName | Should -Be 'desk.lab.test'
+            $rows[1].Status | Should -Be 'No response'
+            $rows[1].ErrorId | Should -Be 'WinRMOperationTimeout'
+            $rows[2].ComputerName | Should -Be 'PC02'
+            $rows[2].Status | Should -Be 'OK'
+        }
+
+        It 'Start-LabComputer -PassThru suppresses WoL reminder and returns ordered OK, Warning, and Failed rows' {
+            Mock New-Object -ModuleName SchoolLab -ParameterFilter { $TypeName -eq 'System.Net.Sockets.UdpClient' } {
+                $client = [pscustomobject]@{}
+                $client | Add-Member ScriptMethod Connect {}
+                $client | Add-Member ScriptMethod Send { $args[1] }
+                $client | Add-Member ScriptMethod Close {}
+                $client
+            }
+
+            $rows = @(Start-LabComputer -PassThru)
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+            $rows.Count | Should -Be 3
+            $rows[0].ComputerName | Should -Be 'PC03'
+            $rows[0].Status | Should -Be 'OK'
+            $rows[0].Detail | Should -Be 'Wake-on-LAN packet sent.'
+            $rows[1].ComputerName | Should -Be 'desk.lab.test'
+            $rows[1].Status | Should -Be 'Warning'
+            $rows[1].Detail | Should -Be 'MAC address missing. Run Update-LabComputerMac.'
+            $rows[2].ComputerName | Should -Be 'PC02'
+            $rows[2].Status | Should -Be 'Failed'
+            $rows[2].Detail | Should -Be 'Wake-on-LAN send failed.'
+        }
+
+        It '<Command> -PassThru emits structured OK and error rows without Write-Terminal' -ForEach @(
+            @{ Command = 'Stop-LabComputer';    TargetCmdlet = 'Stop-Computer';    OkDetail = 'Shutdown command sent.' }
+            @{ Command = 'Restart-LabComputer'; TargetCmdlet = 'Restart-Computer'; OkDetail = 'Restarted and back online.' }
+        ) {
+            Mock $TargetCmdlet -ModuleName SchoolLab {
+                Write-Error -Message 'Denied' -ErrorId AccessDenied -Category PermissionDenied -TargetObject 'PC02' -ErrorAction Continue
+            }
+            Mock Wait-LabComputerRestart -ModuleName SchoolLab {
+                foreach ($pc in $ComputerName) {
+                    [pscustomobject]@{
+                        ComputerName = $pc
+                        Status       = 'OK'
+                        Detail       = 'Restarted and back online.'
+                    }
+                }
+            }
+
+            $rows = @(& $Command -PassThru)
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+            $rows.Count | Should -Be 3
+            $rows[0].ComputerName | Should -Be 'PC02'
+            $rows[0].Status | Should -Be 'Failed'
+            $rows[0].Detail | Should -Be 'Access denied.'
+            $rows[0].ErrorId | Should -Be 'AccessDenied'
+            $rows[1].ComputerName | Should -Be 'PC03'
+            $rows[1].Status | Should -Be 'OK'
+            $rows[1].Detail | Should -Be $OkDetail
+            $rows[2].ComputerName | Should -Be 'desk.lab.test'
+            $rows[2].Status | Should -Be 'OK'
+            $rows[2].Detail | Should -Be $OkDetail
+            if ($Command -eq 'Restart-LabComputer') {
+                Should -Invoke Wait-LabComputerRestart -ModuleName SchoolLab -Exactly -Times 1 -ParameterFilter {
+                    ($ComputerName -join ',') -eq 'PC03,desk.lab.test'
+                }
+            }
+        }
+
+        It 'Update-LabComputerMac -PassThru emits rows after saving and suppresses missing-MAC hint' {
+            InModuleScope SchoolLab {
+                function script:Get-NetAdapter {
+                    [CmdletBinding()] param([string]$CimSession, [switch]$Physical)
+                    if ($CimSession -eq 'PC03') {
+                        [pscustomobject]@{ Status = 'Up'; Name = 'Ethernet'; MacAddress = '02-00-00-00-00-99' }
+                    }
+                    else {
+                        throw 'PC unavailable'
+                    }
+                }
+            }
+
+            $rows = @(Update-LabComputerMac -PassThru)
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+            $rows.Count | Should -Be 3
+            $rows[0].ComputerName | Should -Be 'PC03'
+            $rows[0].Status | Should -Be 'OK'
+            $rows[0].Detail | Should -Be '02-00-00-00-00-99'
+            $rows[1].ComputerName | Should -Be 'desk.lab.test'
+            $rows[1].Status | Should -Be 'Warning'
+            $rows[2].ComputerName | Should -Be 'PC02'
+            $rows[2].Status | Should -Be 'Warning'
+            (Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json).Labs[0].ComputerMacs[0] | Should -Be '02-00-00-00-00-99'
+        }
+
+        It 'Update-LabComputerMac -PassThru emits nothing when saving config.json fails' {
+            InModuleScope SchoolLab {
+                function script:Get-NetAdapter {
+                    [CmdletBinding()] param([string]$CimSession, [switch]$Physical)
+                    [pscustomobject]@{ Status = 'Up'; Name = 'Ethernet'; MacAddress = '02-00-00-00-00-88' }
+                }
+            }
+            Mock Set-Content -ModuleName SchoolLab { throw 'Simulated write failure' }
+
+            $emitted = @()
+            { $emitted = @(Update-LabComputerMac -PassThru) } | Should -Throw '*Simulated write failure*'
+            $emitted.Count | Should -Be 0
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+        }
+
+        It 'Sync-LabComputerDate -PassThru emits AdminComputer and LabComputer rows without Write-Terminal' {
+            Mock Get-Module -ModuleName SchoolLab -ParameterFilter { $ListAvailable -and $Name -eq 'NtpTime' } {
+                [pscustomobject]@{ Name = 'NtpTime' }
+            }
+            Mock Get-NtpTime -ModuleName SchoolLab { [pscustomobject]@{ NtpTime = [datetime]'2025-01-01T12:00:00' } }
+            Mock Set-Date -ModuleName SchoolLab {}
+            Mock Invoke-Command -ModuleName SchoolLab {
+                [pscustomobject]@{ PSComputerName = 'PC03'; Status = 'OK'; Detail = 'Clock synchronized.' }
+            }
+
+            $rows = @(Sync-LabComputerDate -PassThru)
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+            $rows.Count | Should -Be 4
+            $rows[0].ComputerName | Should -Be 'AdminComputer'
+            $rows[0].Status | Should -Be 'OK'
+            $rows[0].Detail | Should -BeLike 'Clock synchronized with NTP (*).'
+            $rows[1].ComputerName | Should -Be 'PC03'
+            $rows[1].Status | Should -Be 'OK'
+            $rows[2].ComputerName | Should -Be 'desk.lab.test'
+            $rows[2].Status | Should -Be 'No response'
+            $rows[3].ComputerName | Should -Be 'PC02'
+            $rows[3].Status | Should -Be 'No response'
+        }
+
+        It 'Sync-LabComputerDate -PassThru emits AdminComputer Failed row on UAC decline' {
+            Mock Get-Module -ModuleName SchoolLab -ParameterFilter { $ListAvailable -and $Name -eq 'NtpTime' } {
+                [pscustomobject]@{ Name = 'NtpTime' }
+            }
+            Mock Get-NtpTime -ModuleName SchoolLab { [pscustomobject]@{ NtpTime = [datetime]'2025-01-01T12:00:00' } }
+            Mock Set-Date -ModuleName SchoolLab { throw [System.ComponentModel.Win32Exception]::new(1314) }
+            Mock Start-Process -ModuleName SchoolLab { throw [System.ComponentModel.Win32Exception]::new(1223) }
+
+            $rows = @(Sync-LabComputerDate -PassThru)
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+            $rows.Count | Should -Be 1
+            $rows[0].ComputerName | Should -Be 'AdminComputer'
+            $rows[0].Status | Should -Be 'Failed'
+            $rows[0].Detail | Should -Be 'Clock synchronization canceled (UAC prompt declined).'
+        }
+
+        It 'Sync-LabComputerDate -PassThru emits AdminComputer Failed row when NtpTime is missing' {
+            Mock Get-Module -ModuleName SchoolLab -ParameterFilter { $ListAvailable -and $Name -eq 'NtpTime' } { $null }
+
+            $rows = @(Sync-LabComputerDate -PassThru)
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+            $rows.Count | Should -Be 1
+            $rows[0].ComputerName | Should -Be 'AdminComputer'
+            $rows[0].Status | Should -Be 'Failed'
+            $rows[0].ErrorId | Should -Be 'ModuleNotFound'
+        }
+
+        It '<Command> -PassThru emits structured rows without Write-Terminal' -ForEach @(
+            @{ Command = 'New-LabUser';       Options = @{ Name = 'Student' } }
+            @{ Command = 'Remove-LabUser';    Options = @{ Name = 'Student' } }
+            @{ Command = 'Set-LabUser';       Options = @{ Name = 'Student'; AccountType = 'StandardUser' } }
+            @{ Command = 'Invoke-LabCommand'; Options = @{ ScriptBlock = { hostname }; Summary = $true } }
+        ) {
+            Mock Invoke-Command -ModuleName SchoolLab {
+                [pscustomobject]@{ PSComputerName = 'PC03'; Status = 'OK'; Detail = 'Done.' }
+            }
+
+            $rows = @(& $Command @Options -PassThru)
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
+            $rows.Count | Should -Be 3
+            $rows[0].ComputerName | Should -Be 'PC03'
+            $rows[0].Status | Should -Be 'OK'
+            $rows[0].Detail | Should -Be 'Done.'
+            $rows[1].ComputerName | Should -Be 'desk.lab.test'
+            $rows[1].Status | Should -Be 'No response'
+            $rows[2].ComputerName | Should -Be 'PC02'
+            $rows[2].Status | Should -Be 'No response'
+        }
+
+        It 'Lab Management -PassThru emits structured objects for CRUD and listing without Write-Terminal' {
+            Remove-Item -LiteralPath $configFile -Force
+            Import-Module $manifest -Force
+            Mock Write-Terminal -ModuleName SchoolLab { throw "Unexpected Write-Terminal call: $($Text -join ' | ')" }
+
+            $missingShow = Show-Lab -PassThru
+            $missingShow.Status | Should -Be 'Failed'
+            $missingShow.ErrorId | Should -Be 'LabNotFound'
+
+            $missingPc = Show-LabComputer -PassThru
+            $missingPc.Status | Should -Be 'Failed'
+            $missingPc.ErrorId | Should -Be 'LabNotFound'
+
+            $missingProbe = Test-LabComputerWinRm -PassThru
+            $missingProbe.ComputerName | Should -BeNullOrEmpty
+            $missingProbe.Status | Should -Be 'Failed'
+            $missingProbe.ErrorId | Should -Be 'LabNotFound'
+
+            $created = New-Lab -Name 'Lab A' -ComputerName 'PC01', 'PC02' -PassThru
+            $created.LabName | Should -Be 'Lab A'
+            $created.Status | Should -Be 'OK'
+            $created.ErrorId | Should -BeNullOrEmpty
+
+            $dup = New-Lab -Name 'Lab A' -ComputerName 'PC03' -PassThru
+            $dup.Status | Should -Be 'Failed'
+            $dup.ErrorId | Should -Be 'LabAlreadyExists'
+
+            $null = New-Lab -Name 'Lab B' -ComputerName 'PC10' -PassThru
+            $labs = @(Show-Lab -PassThru)
+            $labs.Count | Should -Be 2
+            $labs[0].Name | Should -Be 'Lab A'
+            $labs[0].IsSelected | Should -BeTrue
+            $labs[0].ComputerCount | Should -Be 2
+            $labs[1].Name | Should -Be 'Lab B'
+            $labs[1].IsSelected | Should -BeFalse
+            $labs[1].ComputerCount | Should -Be 1
+
+            $pcs = @(Show-LabComputer -PassThru)
+            $pcs.Count | Should -Be 2
+            $pcs[0].LabName | Should -Be 'Lab A'
+            $pcs[0].ComputerName | Should -Be 'PC01'
+            $pcs[0].MacAddress | Should -BeNullOrEmpty
+
+            $badSet = Set-Lab -Name 'Lab A' -ComputerName ' , ' -PassThru
+            $badSet.Status | Should -Be 'Failed'
+            $badSet.ErrorId | Should -Be 'InvalidComputerName'
+
+            $okSet = Set-Lab -Name 'Lab A' -ComputerName 'PC03, pc03, PC04' -Confirm:$false -PassThru
+            $okSet.Status | Should -Be 'OK'
+            $okSet.LabName | Should -Be 'Lab A'
+
+            $badSel = Select-Lab -Name 'Nope' -PassThru
+            $badSel.Status | Should -Be 'Failed'
+            $badSel.ErrorId | Should -Be 'LabNotFound'
+
+            $okSel = Select-Lab -Name 'Lab B' -PassThru
+            $okSel.Status | Should -Be 'OK'
+            $okSel.LabName | Should -Be 'Lab B'
+
+            $badRm = Remove-Lab -Name 'Lab B' -PassThru
+            $badRm.Status | Should -Be 'Failed'
+            $badRm.ErrorId | Should -Be 'CurrentLabCannotBeRemoved'
+
+            $okRm = Remove-Lab -Name 'Lab A' -PassThru
+            $okRm.Status | Should -Be 'OK'
+            $okRm.LabName | Should -Be 'Lab A'
+
+            Should -Invoke Write-Terminal -ModuleName SchoolLab -Exactly -Times 0
         }
     }
 }

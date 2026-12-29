@@ -87,6 +87,10 @@ function Get-LabWinRmError {
             $signals = @($faultCode) + $signals
             break
         }
+        if ($message -match 'WS-Management.*OperationTimeout') {
+            $signals = @('WinRMOperationTimeout') + $signals
+            break
+        }
     }
 
     foreach ($signal in $signals) {
@@ -134,16 +138,21 @@ function Write-LabComputerSummary {
         [string[]]$ComputerName,
         [object[]]$Result,
         [scriptblock]$ReceiveResult = { $Result },
-        [switch]$ShowProgress
+        [switch]$ShowProgress,
+        [switch]$PassThru
     )
 
     $colors = @{ OK = 'DarkGreen'; Unchanged = 'Yellow'; Warning = 'Yellow'; Skipped = 'Yellow'
         Failed = 'DarkRed'; 'No response' = 'DarkRed' 
     }
     $byComputer = [ordered]@{}
+    $canonicalNames = @{}
     $replied = @{}
+    $emittedCount = @{}
     foreach ($computer in $ComputerName) {
         $byComputer[$computer] = [System.Collections.Generic.List[object]]::new()
+        $canonicalNames[$computer] = $computer
+        $emittedCount[$computer] = 0
     }
     $progressState = @{ Shown = $false }
     try {
@@ -166,17 +175,51 @@ function Write-LabComputerSummary {
             }
             if (-not $computer -or -not $byComputer.Contains($computer)) {
                 $computer = '[WinRM]'
-                if (-not $byComputer.Contains($computer)) { $byComputer[$computer] = [System.Collections.Generic.List[object]]::new() }
+                if (-not $byComputer.Contains($computer)) {
+                    $byComputer[$computer] = [System.Collections.Generic.List[object]]::new()
+                    $canonicalNames[$computer] = $computer
+                    $emittedCount[$computer] = 0
+                }
             }
-            elseif ($ShowProgress -and $byComputer[$computer].Count -eq 0) {
+            elseif ($ShowProgress -and -not $PassThru -and $byComputer[$computer].Count -eq 0) {
                 $progressState.Shown = $true
                 $null = Write-Terminal -Text '=' -ForegroundColor Yellow -ProgressLine
             }
-            $byComputer[$computer].Add($row)
+
+            if ($PassThru) {
+                $status = $row.Status
+                if ($status -eq 'No response' -and $replied[$computer]) { $status = 'Failed' }
+                $rawId = ([string]$row.ErrorId -split ',', 2)[0]
+                $errorId = if ($rawId -cmatch '^[A-Za-z0-9_.-]+$') { $rawId } else { $null }
+                $emittedCount[$computer] = $emittedCount[$computer] + 1
+                [pscustomobject]@{
+                    ComputerName = $canonicalNames[$computer]
+                    Status       = $status
+                    Detail       = $row.Detail
+                    ErrorId      = $errorId
+                }
+            }
+            else {
+                $byComputer[$computer].Add($row)
+            }
         }
     }
     finally {
         if ($progressState.Shown) { $null = Write-Terminal -ProgressLine }
+    }
+
+    if ($PassThru) {
+        foreach ($computer in $byComputer.Keys) {
+            if ($emittedCount[$computer] -eq 0) {
+                [pscustomobject]@{
+                    ComputerName = $computer
+                    Status       = 'No response'
+                    Detail       = $null
+                    ErrorId      = $null
+                }
+            }
+        }
+        return
     }
 
     foreach ($computer in $byComputer.Keys) {
@@ -186,9 +229,9 @@ function Write-LabComputerSummary {
         foreach ($row in $byComputer[$computer]) {
             $status = $row.Status
             if ($status -eq 'No response' -and $replied[$computer]) { $status = 'Failed' }
-            $detail = $row.Detail
-            $id = ([string]$row.ErrorId -split ',', 2)[0]
-            if ($id -cmatch '^[A-Za-z0-9_.-]+$') { $detail = "$detail ($id)" }
+            $rawId = ([string]$row.ErrorId -split ',', 2)[0]
+            $errorId = if ($rawId -cmatch '^[A-Za-z0-9_.-]+$') { $rawId } else { $null }
+            $detail = if ($errorId) { "$($row.Detail) ($errorId)" } else { $row.Detail }
             $statusColor = if ($status -and $colors.ContainsKey($status)) { $colors[$status] } else { 'DarkCyan' }
             Write-Terminal -Text $computer, $status, $detail -ForegroundColor DarkYellow, $statusColor, Gray
         }
@@ -196,15 +239,159 @@ function Write-LabComputerSummary {
 }
 
 function Invoke-LabComputerCommand {
-    param([string[]]$ComputerName, [scriptblock]$ScriptBlock, [object[]]$ArgumentList = @(), [switch]$ShowProgress)
+    param([string[]]$ComputerName, [scriptblock]$ScriptBlock, [object[]]$ArgumentList = @(), [switch]$ShowProgress, [switch]$PassThru)
     if (-not $ComputerName) { return }
 
-    Write-LabComputerSummary -ComputerName $ComputerName -ShowProgress:$ShowProgress -ReceiveResult {
+    Write-LabComputerSummary -ComputerName $ComputerName -ShowProgress:$ShowProgress -PassThru:$PassThru -ReceiveResult {
         try {
             Invoke-Command -ComputerName $ComputerName -ScriptBlock $ScriptBlock -ArgumentList $ArgumentList -ErrorAction Continue 2>&1
         }
         catch {
             $_
+        }
+    }
+}
+
+function Wait-LabComputerRestart {
+    param(
+        [string[]]$ComputerName,
+        [int]$TimeoutSeconds = 300,
+        [int]$OfflineGraceSeconds = 30,
+        [int]$OfflinePollSeconds = 2,
+        [int]$PollIntervalSeconds = 5
+    )
+    if (-not $ComputerName) { return }
+
+    $startTime = [datetime]::UtcNow
+    $deadline = $startTime.AddSeconds($TimeoutSeconds)
+    $offlineDeadline = $startTime.AddSeconds($OfflineGraceSeconds)
+    $seenOffline = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $online = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+
+    # Phase 1: wait for each computer to go offline (or grace window to elapse)
+    while ($seenOffline.Count -lt $ComputerName.Count -and [datetime]::UtcNow -lt $offlineDeadline) {
+        foreach ($pc in $ComputerName) {
+            if ($seenOffline.Contains($pc)) { continue }
+            try {
+                Test-WSMan -ComputerName $pc -ErrorAction Stop | Out-Null
+            }
+            catch {
+                [void]$seenOffline.Add($pc)
+            }
+        }
+        if ($seenOffline.Count -lt $ComputerName.Count -and [datetime]::UtcNow -lt $offlineDeadline) {
+            Start-Sleep -Seconds $OfflinePollSeconds
+        }
+    }
+
+    # Phase 2: wait for WinRM to respond again on each computer, streaming OK rows immediately
+    while ($online.Count -lt $ComputerName.Count) {
+        foreach ($pc in $ComputerName) {
+            if ($online.Contains($pc)) { continue }
+            try {
+                Test-WSMan -ComputerName $pc -ErrorAction Stop | Out-Null
+                [void]$online.Add($pc)
+                [pscustomobject]@{
+                    ComputerName = $pc
+                    Status       = 'OK'
+                    Detail       = 'Restarted and back online.'
+                }
+            }
+            catch {}
+        }
+        if ($online.Count -lt $ComputerName.Count) {
+            if ([datetime]::UtcNow -ge $deadline) { break }
+            Start-Sleep -Seconds $PollIntervalSeconds
+        }
+    }
+
+    foreach ($pc in $ComputerName) {
+        if (-not $online.Contains($pc)) {
+            [pscustomobject]@{
+                ComputerName = $pc
+                Status       = 'No response'
+                Detail       = 'Timed out waiting for computer to come back online.'
+                ErrorId      = 'OperationTimeout'
+            }
+        }
+    }
+}
+
+function Invoke-LabComputerPowerAction {
+    param(
+        [string[]]$ComputerName,
+        [ValidateSet('Stop', 'Restart')]
+        [string]$Action,
+        [switch]$PassThru
+    )
+    if (-not $ComputerName) { return }
+
+    Write-LabComputerSummary -ComputerName $ComputerName -PassThru:$PassThru -ReceiveResult {
+        $targetSet = @{}
+        foreach ($name in $ComputerName) { $targetSet[$name] = $true }
+        $failed = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $hasUnattributedError = $false
+
+        $results = @(try {
+                if ($Action -eq 'Stop') {
+                    Stop-Computer -ComputerName $ComputerName -Force -Confirm:$false -ErrorAction Continue 2>&1
+                }
+                else {
+                    Restart-Computer -ComputerName $ComputerName -Force -Confirm:$false -ErrorAction Continue 2>&1
+                }
+            }
+            catch {
+                $_
+            })
+
+        foreach ($item in $results) {
+            if ($item -isnot [System.Management.Automation.ErrorRecord]) { continue }
+            $pc = @($item.OriginInfo.PSComputerName, $item.PSComputerName, $item.TargetObject.ComputerName,
+                $item.TargetObject, $item.CategoryInfo.TargetName) |
+            Where-Object { $_ -is [string] -and $targetSet.ContainsKey($_) } | Select-Object -First 1
+            $resolvedByMessage = $false
+            if (-not $pc -and $ComputerName.Count -eq 1) {
+                $pc = $ComputerName[0]
+            }
+            elseif (-not $pc -and $item.Exception -and $item.Exception.Message) {
+                $matched = @($ComputerName | Where-Object {
+                        $item.Exception.Message -match "(?<![A-Za-z0-9_.-])$([regex]::Escape($_))(?![A-Za-z0-9_.-])"
+                    })
+                if ($matched.Count -eq 1) {
+                    $pc = $matched[0]
+                    $resolvedByMessage = $true
+                }
+            }
+
+            if ($pc) {
+                [void]$failed.Add($pc)
+                if ($resolvedByMessage) {
+                    Get-LabWinRmError -ErrorRecord $item -ComputerName $pc
+                }
+                else {
+                    $item
+                }
+            }
+            else {
+                $hasUnattributedError = $true
+                $item
+            }
+        }
+
+        if (-not $hasUnattributedError) {
+            $succeeded = @($ComputerName | Where-Object { -not $failed.Contains($_) })
+            if ($Action -eq 'Stop') {
+                foreach ($name in $succeeded) {
+                    [pscustomobject]@{
+                        ComputerName = $name
+                        Status       = 'OK'
+                        Detail       = 'Shutdown command sent.'
+                    }
+                }
+            }
+            elseif ($succeeded.Count -gt 0) {
+                Wait-LabComputerRestart -ComputerName $succeeded
+            }
         }
     }
 }
@@ -349,16 +536,129 @@ function Invoke-LabSessionLogoff {
     }
 }
 
+function Update-LabConfig {
+    <#
+    .SYNOPSIS
+        [Private] Read, mutate, and atomically write config.json under a cross-process mutex.
+    #>
+    param(
+        [Parameter(Mandatory)]
+        [scriptblock]$Update,
+        [switch]$CreateIfMissing
+    )
+
+    $configDir = Split-Path -Parent $configPath
+    if (-not (Test-Path -LiteralPath $configDir -PathType Container)) {
+        $null = New-Item -Path $configDir -ItemType Directory -Force -ErrorAction Stop
+    }
+
+    $pathBytes = [Text.Encoding]::UTF8.GetBytes($configPath.ToUpperInvariant())
+    $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pathBytes))
+    $mutex = [Threading.Mutex]::new($false, "Global\SchoolLab.Config.$key")
+    $ownsMutex = $false
+    try {
+        try {
+            [void]$mutex.WaitOne()
+        }
+        catch [Threading.AbandonedMutexException] {
+            # WaitOne acquired the mutex after its previous owner exited.
+            Write-Verbose 'Acquired abandoned mutex for SchoolLab configuration update.'
+        }
+        $ownsMutex = $true
+
+        if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+            $latest = Get-Content -LiteralPath $configPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($null -eq $latest.Labs) {
+                $latest | Add-Member -NotePropertyName Labs -NotePropertyValue @() -Force
+            }
+            else {
+                $latest.Labs = @($latest.Labs)
+            }
+        }
+        elseif ($CreateIfMissing) {
+            $latest = [pscustomobject]@{
+                SelectedLab = 0
+                Labs        = @()
+            }
+        }
+        else {
+            throw "Configuration file '$configPath' was not found."
+        }
+
+        $result = & $Update $latest
+        $shouldWrite = $true
+        $selectedIndex = $latest.SelectedLab
+        if ($result -is [hashtable]) {
+            if ($result.ContainsKey('Write')) { $shouldWrite = [bool]$result['Write'] }
+            if ($result.ContainsKey('SelectedIndex')) { $selectedIndex = $result['SelectedIndex'] }
+        }
+
+        if ($shouldWrite) {
+            $tempPath = Join-Path $configDir ([IO.Path]::GetRandomFileName())
+            try {
+                $latest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $tempPath -Encoding UTF8 -ErrorAction Stop
+                [IO.File]::Move($tempPath, $configPath, $true)
+            }
+            finally {
+                [IO.File]::Delete($tempPath)
+            }
+        }
+
+        $script:config = $latest
+        $script:config.SelectedLab = $selectedIndex
+        $script:selectedLab = if ($latest.Labs.Count -gt 0 -and $selectedIndex -ge 0 -and $selectedIndex -lt $latest.Labs.Count) {
+            $latest.Labs[$selectedIndex]
+        }
+        else {
+            $null
+        }
+    }
+    finally {
+        if ($ownsMutex) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+}
+
 function Test-LabSelection {
     <#
     .SYNOPSIS
         [Private] Return whether a lab is selected and tell the operator if one is needed.
     #>
-    param()
+    param(
+        [switch]$Quiet
+    )
     if ($null -ne $script:selectedLab) { return $true }
-    Write-Terminal -Text "Lab not found" -ForegroundColor DarkRed
-    Write-Terminal -Text "Run New-Lab to create a lab" -ForegroundColor DarkYellow
+    if (-not $Quiet) {
+        Write-Terminal -Text "Lab not found" -ForegroundColor DarkRed
+        Write-Terminal -Text "Run New-Lab to create a lab" -ForegroundColor DarkYellow
+    }
     return $false
+}
+
+function New-LabMissingResult {
+    <#
+    .SYNOPSIS
+        [Private] Build a structured LabNotFound result object for -PassThru callers.
+    #>
+    param(
+        [switch]$Lab
+    )
+    if ($Lab) {
+        [pscustomobject]@{
+            LabName = $null
+            Status  = 'Failed'
+            Detail  = 'Lab not found. Run New-Lab to create a lab.'
+            ErrorId = 'LabNotFound'
+        }
+    }
+    else {
+        [pscustomobject]@{
+            ComputerName = $null
+            Status       = 'Failed'
+            Detail       = 'Lab not found. Run New-Lab to create a lab.'
+            ErrorId      = 'LabNotFound'
+        }
+    }
 }
 
 function Get-LabSelection {
@@ -391,16 +691,30 @@ function Show-Lab {
         Show-Lab        
     #>
     [CmdletBinding()]
-    param()
+    param(
+        [switch]$PassThru
+    )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult -Lab }
+        return
+    }
 
     foreach ($i in 0..($script:config.Labs.Count - 1)) {
-        if ($i -eq $script:config.SelectedLab) {
-            Write-Terminal -Text "$($script:config.Labs[$i].Name)", "(current lab)" -ForegroundColor DarkCyan, Yellow
+        $lab = $script:config.Labs[$i]
+        $isSelected = ($i -eq $script:config.SelectedLab)
+        if ($PassThru) {
+            [pscustomobject]@{
+                Name          = $lab.Name
+                IsSelected    = $isSelected
+                ComputerCount = @($lab.ComputerNames).Count
+            }
+        }
+        elseif ($isSelected) {
+            Write-Terminal -Text "$($lab.Name)", "(current lab)" -ForegroundColor DarkCyan, Yellow
         }
         else {
-            Write-Terminal -Text "$($script:config.Labs[$i].Name)" -ForegroundColor DarkCyan
+            Write-Terminal -Text "$($lab.Name)" -ForegroundColor DarkCyan
         }
     }
 }
@@ -414,14 +728,29 @@ function Show-LabComputer {
         Show-LabComputer
     #>
     [CmdletBinding()]
-    param ()
+    param (
+        [switch]$PassThru
+    )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult -Lab }
+        return
+    }
 
-    Write-Terminal -Text "Lab name:", "$($script:selectedLab.Name)" -ForegroundColor DarkYellow, DarkCyan
+    if (-not $PassThru) {
+        Write-Terminal -Text "Lab name:", "$($script:selectedLab.Name)" -ForegroundColor DarkYellow, DarkCyan
+    }
     for ($i = 0; $i -lt $script:selectedLab.ComputerNames.Count; $i++) {
-        if ([bool]$script:selectedLab.ComputerMacs[$i]) {
-            Write-Terminal -Text "$($script:selectedLab.ComputerNames[$i])", $script:selectedLab.ComputerMacs[$i] -ForegroundColor DarkYellow, DarkGreen
+        $mac = if ([bool]$script:selectedLab.ComputerMacs[$i]) { $script:selectedLab.ComputerMacs[$i] } else { $null }
+        if ($PassThru) {
+            [pscustomobject]@{
+                LabName      = $script:selectedLab.Name
+                ComputerName = $script:selectedLab.ComputerNames[$i]
+                MacAddress   = $mac
+            }
+        }
+        elseif ($mac) {
+            Write-Terminal -Text "$($script:selectedLab.ComputerNames[$i])", $mac -ForegroundColor DarkYellow, DarkGreen
         }
         else {
             Write-Terminal -Text "$($script:selectedLab.ComputerNames[$i])", "MAC address missing" -ForegroundColor DarkYellow, DarkRed
@@ -440,33 +769,48 @@ function Select-Lab {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true, HelpMessage = "Enter lab name")]
-        [string]$Name
+        [string]$Name,
+        [switch]$PassThru
     )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult -Lab }
+        return
+    }
 
-    # Find LabIndex for Name
-    $labIndex = -1
-    foreach ($i in 0..($script:config.Labs.Count - 1)) {
-        if ($script:config.Labs[$i].Name -eq $Name) {
-            $labIndex = $i
-            break
+    $state = @{ Found = $false }
+    Update-LabConfig -Update {
+        param($latest)
+        $labIndex = -1
+        foreach ($i in 0..($latest.Labs.Count - 1)) {
+            if ($latest.Labs[$i].Name -eq $Name) {
+                $labIndex = $i
+                break
+            }
         }
-    }    
+        if ($labIndex -eq -1) {
+            return @{ Write = $false }
+        }
+        $latest.SelectedLab = $labIndex
+        $state.Found = $true
+        @{ Write = $true; SelectedIndex = $labIndex }
+    }
 
-    # Check lab exists
-    if (-not [bool]($script:config.Labs | Where-Object { $_.Name -eq $Name })) {
-        Write-Terminal "Lab does not exist" -ForegroundColor DarkRed
+    if (-not $state.Found) {
+        if ($PassThru) {
+            [pscustomobject]@{ LabName = $Name; Status = 'Failed'; Detail = 'Lab does not exist.'; ErrorId = 'LabNotFound' }
+        }
+        else {
+            Write-Terminal "Lab does not exist" -ForegroundColor DarkRed
+        }
     }
     else {
-        # Update module vars (non-persistent memory)
-        $script:config.SelectedLab = $labIndex
-        $script:selectedLab = $script:config.Labs[$labIndex]
-
-        # Update config JSON file (persistent memory)
-        $script:config | ConvertTo-Json -Depth 3 | Set-Content -Path $configPath -Encoding UTF8
-
-        Write-Terminal "Lab", "$($script:selectedLab.Name)", "selected" -ForegroundColor Yellow, DarkCyan, Yellow
+        if ($PassThru) {
+            [pscustomobject]@{ LabName = $script:selectedLab.Name; Status = 'OK'; Detail = 'Lab selected.'; ErrorId = $null }
+        }
+        else {
+            Write-Terminal "Lab", "$($script:selectedLab.Name)", "selected" -ForegroundColor Yellow, DarkCyan, Yellow
+        }
     }
 }
 
@@ -483,12 +827,18 @@ function New-Lab {
         [Parameter(Mandatory = $true, HelpMessage = "Enter lab name")]
         [string]$Name,
         [Parameter(Mandatory = $true, HelpMessage = "Enter comma separated computer names")]
-        [string[]]$ComputerName
+        [string[]]$ComputerName,
+        [switch]$PassThru
     )
 
     # Check if lab already exists
     if ([bool]($script:config.Labs | Where-Object { $_.Name -eq $Name })) {
-        Write-Terminal "Lab already exists" -ForegroundColor DarkRed
+        if ($PassThru) {
+            [pscustomobject]@{ LabName = $Name; Status = 'Failed'; Detail = 'Lab already exists.'; ErrorId = 'LabAlreadyExists' }
+        }
+        else {
+            Write-Terminal "Lab already exists" -ForegroundColor DarkRed
+        }
     } 
     else {
         # Split up names to an array
@@ -502,22 +852,168 @@ function New-Lab {
         
         if (-not $PSCmdlet.ShouldProcess($Name, "Create lab with computers: $($computerNames -join ', ')")) { return }
 
-        # Update module var (non-persistent memory)
-        $script:config.Labs += @{
-            Name          = $Name
-            ComputerNames = $computerNames
-            ComputerMacs  = @()
+        $state = @{ Exists = $false }
+        Update-LabConfig -CreateIfMissing -Update {
+            param($latest)
+            if ([bool]($latest.Labs | Where-Object { $_.Name -eq $Name })) {
+                $state.Exists = $true
+                return @{ Write = $false }
+            }
+            $latest.Labs = @($latest.Labs) + [pscustomobject]@{
+                Name          = $Name
+                ComputerNames = $computerNames
+                ComputerMacs  = @()
+            }
+            @{ Write = $true }
         }
 
-        if ($null -eq $script:selectedLab) {
-            $script:selectedLab = $script:config.Labs[0]
+        if ($state.Exists) {
+            if ($PassThru) {
+                [pscustomobject]@{ LabName = $Name; Status = 'Failed'; Detail = 'Lab already exists.'; ErrorId = 'LabAlreadyExists' }
+            }
+            else {
+                Write-Terminal "Lab already exists" -ForegroundColor DarkRed
+            }
         }
+        else {
+            if ($PassThru) {
+                [pscustomobject]@{ LabName = $Name; Status = 'OK'; Detail = 'Lab created.'; ErrorId = $null }
+            }
+            else {
+                Write-Terminal "Lab", "$Name", "created" -ForegroundColor Yellow, DarkCyan, Yellow
+            }
+        }
+    }
+}
 
-        
-        # Update config JSON file (persistent memory)
-        $script:config | ConvertTo-Json -Depth 3 | Set-Content -Path $configPath -Encoding UTF8
+function Set-Lab {
+    <#
+    .SYNOPSIS
+        Replace the computer list of an existing lab
 
-        Write-Terminal "Lab", "$Name", "created" -ForegroundColor Yellow, DarkCyan, Yellow
+    .DESCRIPTION
+        Replace the configured ComputerNames for the specified lab and reset its saved
+        MAC addresses. Make sure the affected computers are powered on before
+        proceeding, otherwise they will need to be turned on manually to run
+        Update-LabComputerMac.
+
+    .EXAMPLE
+        Set-Lab -Name 'Lab 1' -ComputerName 'PC01','PC02','PC03'
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory = $true, HelpMessage = 'Enter lab name')]
+        [string]$Name,
+        [Parameter(Mandatory = $true, HelpMessage = 'Enter comma separated computer names')]
+        [string[]]$ComputerName,
+        [switch]$PassThru
+    )
+
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult -Lab }
+        return
+    }
+
+    # Find LabIndex for Name
+    $labIndex = -1
+    foreach ($i in 0..($script:config.Labs.Count - 1)) {
+        if ($script:config.Labs[$i].Name -eq $Name) {
+            $labIndex = $i
+            break
+        }
+    }
+
+    if ($labIndex -eq -1) {
+        if ($PassThru) {
+            [pscustomobject]@{ LabName = $Name; Status = 'Failed'; Detail = 'Lab does not exist.'; ErrorId = 'LabNotFound' }
+        }
+        else {
+            Write-Terminal 'Lab does not exist' -ForegroundColor DarkRed
+        }
+        return
+    }
+
+    # Split up names, trim whitespace, drop empty values, deduplicate case-insensitively
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $computerNames = @(
+        foreach ($entry in ($ComputerName -split ',\s*')) {
+            $trimmed = $entry.Trim()
+            if ($trimmed -ne '' -and $seen.Add($trimmed)) {
+                $trimmed
+            }
+        }
+    )
+
+    if ($computerNames.Count -eq 0) {
+        if ($PassThru) {
+            [pscustomobject]@{ LabName = $Name; Status = 'Failed'; Detail = 'At least one computer name is required.'; ErrorId = 'InvalidComputerName' }
+        }
+        else {
+            Write-Terminal 'At least one computer name is required' -ForegroundColor DarkRed
+        }
+        return
+    }
+
+    $hasSavedMacs = @($script:config.Labs[$labIndex].ComputerMacs | Where-Object { [bool]$_ }).Count -gt 0
+    $computerList = $computerNames -join ', '
+    $shouldProcessAction = if ($hasSavedMacs) {
+        "Update lab computers ($computerList), all saved MAC addresses will be lost"
+    }
+    else {
+        "Update lab computers: $computerList"
+    }
+
+    if (-not $PSCmdlet.ShouldProcess($Name, $shouldProcessAction)) { return }
+
+    if ($hasSavedMacs -and -not $PSBoundParameters.ContainsKey('Confirm') -and $ConfirmPreference -ne 'None') {
+        $caption = "Update lab '$Name'"
+        $query = 'All saved MAC addresses will be lost. Power on the affected computers before proceeding, otherwise you will need to turn them on manually to run Update-LabComputerMac.'
+        if (-not $PSCmdlet.ShouldContinue($query, $caption)) { return }
+    }
+
+    $state = @{ NotFound = $false; IsCurrentLab = $false }
+    Update-LabConfig -Update {
+        param($latest)
+        $idx = -1
+        foreach ($i in 0..($latest.Labs.Count - 1)) {
+            if ($latest.Labs[$i].Name -eq $Name) {
+                $idx = $i
+                break
+            }
+        }
+        if ($idx -eq -1) {
+            $state.NotFound = $true
+            return @{ Write = $false }
+        }
+        $latest.Labs[$idx].ComputerNames = $computerNames
+        $latest.Labs[$idx].ComputerMacs  = @()
+        $state.IsCurrentLab = ($idx -eq $latest.SelectedLab)
+        @{ Write = $true }
+    }
+
+    if ($state.NotFound) {
+        if ($PassThru) {
+            [pscustomobject]@{ LabName = $Name; Status = 'Failed'; Detail = 'Lab does not exist.'; ErrorId = 'LabNotFound' }
+        }
+        else {
+            Write-Terminal 'Lab does not exist' -ForegroundColor DarkRed
+        }
+        return
+    }
+
+    $macNote = if ($hasSavedMacs) { 'Saved MAC addresses were cleared.' } else { 'No MAC addresses are saved yet.' }
+    if ($PassThru) {
+        $nextHint = if ($state.IsCurrentLab) { 'Run Update-LabComputerMac to discover them.' } else { "Run Select-Lab -Name '$Name' and Update-LabComputerMac to discover them." }
+        [pscustomobject]@{ LabName = $Name; Status = 'OK'; Detail = "Lab updated. $macNote $nextHint"; ErrorId = $null }
+    }
+    else {
+        Write-Terminal 'Lab', "$Name", 'updated' -ForegroundColor Yellow, DarkCyan, Yellow
+        if ($state.IsCurrentLab) {
+            Write-Terminal "$macNote Run Update-LabComputerMac to discover them." -ForegroundColor Yellow
+        }
+        else {
+            Write-Terminal "$macNote Run Select-Lab -Name '$Name' and Update-LabComputerMac to discover them." -ForegroundColor Yellow
+        }
     }
 }
 
@@ -532,10 +1028,14 @@ function Remove-Lab {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory = $true, HelpMessage = "Enter lab name")]
-        [string]$Name
+        [string]$Name,
+        [switch]$PassThru
     )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult -Lab }
+        return
+    }
 
     # Find LabIndex for Name
     $labIndex = -1
@@ -548,29 +1048,77 @@ function Remove-Lab {
 
     # Current lab check
     if ($script:config.Labs[$script:config.SelectedLab].Name -eq $Name) {
-        Write-Terminal "Current lab cannot be removed" -ForegroundColor DarkRed
+        if ($PassThru) {
+            [pscustomobject]@{ LabName = $Name; Status = 'Failed'; Detail = 'Current lab cannot be removed.'; ErrorId = 'CurrentLabCannotBeRemoved' }
+        }
+        else {
+            Write-Terminal "Current lab cannot be removed" -ForegroundColor DarkRed
+        }
     }
     # Lab existence check
     elseif (-not [bool]($script:config.Labs | Where-Object { $_.Name -eq $Name })) {
-        Write-Terminal "Lab does not exist" -ForegroundColor DarkRed
+        if ($PassThru) {
+            [pscustomobject]@{ LabName = $Name; Status = 'Failed'; Detail = 'Lab does not exist.'; ErrorId = 'LabNotFound' }
+        }
+        else {
+            Write-Terminal "Lab does not exist" -ForegroundColor DarkRed
+        }
     }
     else {
         if (-not $PSCmdlet.ShouldProcess($Name, 'Remove lab from configuration')) { return }
 
-        $script:config.Labs = $script:config.Labs | Where-Object { $_.Name -ne $Name }
-        Write-Terminal "$Name", "removed" -ForegroundColor DarkCyan, DarkGreen
-
-        # Force treating a single item as an array
-        $script:config.Labs = $script:config.Labs -as [System.Array]
-
-        # Check SelectedLab index correction
-        if ($script:config.SelectedLab -gt $labIndex) {
-            $script:config.SelectedLab -= 1
+        $state = @{ Status = 'Removed' }
+        Update-LabConfig -Update {
+            param($latest)
+            $idx = -1
+            foreach ($i in 0..($latest.Labs.Count - 1)) {
+                if ($latest.Labs[$i].Name -eq $Name) {
+                    $idx = $i
+                    break
+                }
+            }
+            if ($idx -eq -1) {
+                $state.Status = 'NotFound'
+                return @{ Write = $false }
+            }
+            if ($latest.Labs[$latest.SelectedLab].Name -eq $Name) {
+                $state.Status = 'IsCurrent'
+                return @{ Write = $false }
+            }
+            $latest.Labs = @($latest.Labs | Where-Object { $_.Name -ne $Name })
+            if ($latest.SelectedLab -gt $idx) {
+                $latest.SelectedLab -= 1
+            }
+            @{ Write = $true }
         }
 
-        # Update config JSON file (persistent memory)
-        $script:config | ConvertTo-Json -Depth 3 | Set-Content -Path $configPath -Encoding UTF8           
-    }   
+        switch ($state.Status) {
+            'IsCurrent' {
+                if ($PassThru) {
+                    [pscustomobject]@{ LabName = $Name; Status = 'Failed'; Detail = 'Current lab cannot be removed.'; ErrorId = 'CurrentLabCannotBeRemoved' }
+                }
+                else {
+                    Write-Terminal "Current lab cannot be removed" -ForegroundColor DarkRed
+                }
+            }
+            'NotFound' {
+                if ($PassThru) {
+                    [pscustomobject]@{ LabName = $Name; Status = 'Failed'; Detail = 'Lab does not exist.'; ErrorId = 'LabNotFound' }
+                }
+                else {
+                    Write-Terminal "Lab does not exist" -ForegroundColor DarkRed
+                }
+            }
+            'Removed' {
+                if ($PassThru) {
+                    [pscustomobject]@{ LabName = $Name; Status = 'OK'; Detail = 'Lab removed.'; ErrorId = $null }
+                }
+                else {
+                    Write-Terminal "$Name", "removed" -ForegroundColor DarkCyan, DarkGreen
+                }
+            }
+        }
+    }
 }
 
 function Update-LabComputerMac {
@@ -590,13 +1138,18 @@ function Update-LabComputerMac {
         Wake-on-LAN (WoL).
     #>
     [CmdletBinding(SupportsShouldProcess)]
-    param ()
+    param (
+        [switch]$PassThru
+    )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult }
+        return
+    }
     $lab = $script:selectedLab
     if (-not $PSCmdlet.ShouldProcess($lab.Name, 'Discover and save Ethernet MAC addresses')) { return }
     $discovered = @{}
-    Write-LabComputerSummary -ComputerName $lab.ComputerNames -ShowProgress -ReceiveResult {
+    $discoverMacs = {
         foreach ($computerName in $lab.ComputerNames) {
             $errorId = $null
             try {
@@ -628,22 +1181,17 @@ function Update-LabComputerMac {
             [pscustomobject]@{ ComputerName = $computerName; Status = 'Warning'; Detail = "$reason Keeping any saved MAC."; ErrorId = $errorId }
         }
     }
+    if ($PassThru) {
+        $summaryRows = @(Write-LabComputerSummary -ComputerName $lab.ComputerNames -PassThru -ReceiveResult $discoverMacs)
+    }
+    else {
+        Write-LabComputerSummary -ComputerName $lab.ComputerNames -ShowProgress -ReceiveResult $discoverMacs
+    }
 
     # Serialize only the merge and write. Another session may have discovered other PCs.
-    $pathBytes = [Text.Encoding]::UTF8.GetBytes($configPath.ToUpperInvariant())
-    $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pathBytes))
-    $mutex = [Threading.Mutex]::new($false, "Global\SchoolLab.UpdateLabComputerMac.$key")
-    $ownsMutex = $false
-    try {
-        try {
-            [void]$mutex.WaitOne()
-        }
-        catch [Threading.AbandonedMutexException] {
-            # WaitOne acquired the mutex after its previous owner exited.
-            Write-Verbose 'Acquired abandoned mutex for MAC configuration update.'
-        }
-        $ownsMutex = $true
-        $latest = Get-Content -LiteralPath $configPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    $state = @{ HasMissingMac = $false }
+    Update-LabConfig -Update {
+        param($latest)
         $storedLab = $latest.Labs | Where-Object { $_.Name -eq $lab.Name } | Select-Object -First 1
         if ($null -eq $storedLab) { throw "Lab '$($lab.Name)' is no longer in the configuration." }
 
@@ -659,27 +1207,20 @@ function Update-LabComputerMac {
                 $changed = $true
             }
         }
+        $state.HasMissingMac = ($macs -contains $null)
         if ($changed) {
             $storedLab.ComputerMacs = $macs
-            $tempPath = Join-Path (Split-Path -Parent $configPath) ([IO.Path]::GetRandomFileName())
-            try {
-                $latest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $tempPath -Encoding UTF8 -ErrorAction Stop
-                [IO.File]::Move($tempPath, $configPath, $true)
-            }
-            finally {
-                [IO.File]::Delete($tempPath)
-            }
         }
         # Keep this session on the lab it scanned, even if another session selected a different lab.
-        $script:config = $latest
-        $script:config.SelectedLab = [array]::IndexOf([array]$latest.Labs, $storedLab)
-        $script:selectedLab = $storedLab
+        @{
+            Write         = $changed
+            SelectedIndex = [array]::IndexOf([array]$latest.Labs, $storedLab)
+        }
     }
-    finally {
-        if ($ownsMutex) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
+    if ($PassThru) {
+        $summaryRows
     }
-    if ($macs -contains $null) {
+    elseif ($state.HasMissingMac) {
         Write-Terminal 'Run Update-LabComputerMac again after resolving the missing addresses.' -ForegroundColor DarkYellow
     }
 }
@@ -696,10 +1237,15 @@ function Test-LabComputerWinRm {
         Test-LabComputerWinRm
     #>
     [CmdletBinding()]
-    param ()
+    param (
+        [switch]$PassThru
+    )
 
-    if (-not (Test-LabSelection)) { return }
-    Write-LabComputerSummary -ComputerName $selectedLab.ComputerNames -ShowProgress -ReceiveResult {
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult }
+        return
+    }
+    Write-LabComputerSummary -ComputerName $selectedLab.ComputerNames -ShowProgress -PassThru:$PassThru -ReceiveResult {
         foreach ($computer in $selectedLab.ComputerNames) {
             try {
                 Test-WSMan -ComputerName $computer -ErrorAction Stop | Out-Null
@@ -725,14 +1271,29 @@ function Sync-LabComputerDate {
         Set-Date requires admin privilege to run;
     #>
     [CmdletBinding()]
-    param ()
+    param (
+        [switch]$PassThru
+    )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult }
+        return
+    }
 
     # check if NtpTime module is installed
     if ($null -eq (Get-Module -ListAvailable -Name NtpTime)) {
-        Write-Terminal -Text "`nNtpTime Module missing. Install the module with:" -ForegroundColor Yellow
-        Write-Terminal -Text "    Install-Module -Name NtpTime`n"
+        if ($PassThru) {
+            Write-LabComputerSummary -ComputerName 'AdminComputer' -PassThru -Result ([pscustomobject]@{
+                ComputerName = 'AdminComputer'
+                Status       = 'Failed'
+                Detail       = 'NtpTime module is missing. Install it with: Install-Module -Name NtpTime'
+                ErrorId      = 'ModuleNotFound'
+            })
+        }
+        else {
+            Write-Terminal -Text "`nNtpTime Module missing. Install the module with:" -ForegroundColor Yellow
+            Write-Terminal -Text "    Install-Module -Name NtpTime`n"
+        }
         return
     }
 
@@ -761,7 +1322,16 @@ function Sync-LabComputerDate {
                 throw [System.InvalidOperationException]::new("Elevated clock update exited with code $($proc.ExitCode).")
             }
         }
-        Write-Terminal -Text 'AdminComputer', 'OK', "Clock synchronized with NTP ($currentDate)." -ForegroundColor DarkYellow, DarkGreen, Gray
+        if ($PassThru) {
+            Write-LabComputerSummary -ComputerName 'AdminComputer' -PassThru -Result ([pscustomobject]@{
+                ComputerName = 'AdminComputer'
+                Status       = 'OK'
+                Detail       = "Clock synchronized with NTP ($currentDate)."
+            })
+        }
+        else {
+            Write-Terminal -Text 'AdminComputer', 'OK', "Clock synchronized with NTP ($currentDate)." -ForegroundColor DarkYellow, DarkGreen, Gray
+        }
     }
     catch {
         $errEx = $_.Exception
@@ -775,10 +1345,10 @@ function Sync-LabComputerDate {
             'Clock synchronization failed.'
         }
         $row = [pscustomobject]@{ ComputerName = 'AdminComputer'; Status = 'Failed'; Detail = $detail; ErrorId = $_.FullyQualifiedErrorId }
-        Write-LabComputerSummary -ComputerName $row.ComputerName -Result $row
+        Write-LabComputerSummary -ComputerName $row.ComputerName -Result $row -PassThru:$PassThru
         return
     }
-    Invoke-LabComputerCommand -ComputerName $selectedLab.ComputerNames -ArgumentList $currentDate -ShowProgress -ScriptBlock {
+    Invoke-LabComputerCommand -ComputerName $selectedLab.ComputerNames -ArgumentList $currentDate -ShowProgress -PassThru:$PassThru -ScriptBlock {
         param($Date)
         Set-Date -Date $Date -ErrorAction Stop | Out-Null
         [pscustomobject]@{ Status = 'OK'; Detail = 'Clock synchronized.' }
@@ -797,10 +1367,17 @@ function Start-LabComputer {
         https://www.pdq.com/blog/wake-on-lan-wol-magic-packet-powershell/
     #>
     [CmdletBinding(SupportsShouldProcess)]
-    param ()
+    param (
+        [switch]$PassThru
+    )
 
-    if (-not (Test-LabSelection)) { return }
-    Write-Terminal -Text "Remember, Start-LabComputer works only if the LabComputers support WoL (Wake-on-LAN)." -ForegroundColor DarkYellow
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult }
+        return
+    }
+    if (-not $PassThru) {
+        Write-Terminal -Text "Remember, Start-LabComputer works only if the LabComputers support WoL (Wake-on-LAN)." -ForegroundColor DarkYellow
+    }
 
     # Send Magic Packet over LAN
     $computerNames = [string[]]$selectedLab.ComputerNames
@@ -828,7 +1405,8 @@ function Start-LabComputer {
                 [pscustomobject]@{ ComputerName = $computerName; Status = 'Failed'; Detail = 'Wake-on-LAN send failed.'; ErrorId = $_.FullyQualifiedErrorId }
             }
         })
-    Write-LabComputerSummary -ComputerName $rows.ComputerName -Result $rows
+    if ($rows.Count -eq 0) { return }
+    Write-LabComputerSummary -ComputerName $rows.ComputerName -Result $rows -PassThru:$PassThru
 }
 
 function Stop-LabComputer {
@@ -840,13 +1418,18 @@ function Stop-LabComputer {
         Stop-LabComputer
     #>
     [CmdletBinding(SupportsShouldProcess)]
-    param()
+    param(
+        [switch]$PassThru
+    )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult }
+        return
+    }
     $targetComputers = @($selectedLab.ComputerNames | Where-Object { $PSCmdlet.ShouldProcess($_, 'Shut down computer') })
     if ($targetComputers.Count -eq 0) { return }
 
-    Stop-Computer -ComputerName $targetComputers -Force -Confirm:$false
+    Invoke-LabComputerPowerAction -ComputerName $targetComputers -Action Stop -PassThru:$PassThru
 }
 
 function Restart-LabComputer {
@@ -858,13 +1441,18 @@ function Restart-LabComputer {
         Restart-LabComputer
     #>
     [CmdletBinding(SupportsShouldProcess)]
-    param()
+    param(
+        [switch]$PassThru
+    )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult }
+        return
+    }
     $targetComputers = @($selectedLab.ComputerNames | Where-Object { $PSCmdlet.ShouldProcess($_, 'Restart computer') })
     if ($targetComputers.Count -eq 0) { return }
 
-    Restart-Computer -ComputerName $targetComputers -Force -Wait -Confirm:$false
+    Invoke-LabComputerPowerAction -ComputerName $targetComputers -Action Restart -PassThru:$PassThru
 }
 
 function Disconnect-LabUser {
@@ -879,10 +1467,15 @@ function Disconnect-LabUser {
         Requires quser.exe and logoff.exe on the LabComputer.
     #>
     [CmdletBinding()]
-    param()
+    param(
+        [switch]$PassThru
+    )
 
-    if (-not (Test-LabSelection)) { return }
-    Invoke-LabComputerCommand -ComputerName $selectedLab.ComputerNames -ScriptBlock ${function:Invoke-LabSessionLogoff} -ShowProgress
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult }
+        return
+    }
+    Invoke-LabComputerCommand -ComputerName $selectedLab.ComputerNames -ScriptBlock ${function:Invoke-LabSessionLogoff} -ShowProgress -PassThru:$PassThru
 }
 
 function New-LabUser {
@@ -906,14 +1499,18 @@ function New-LabUser {
     [CmdletBinding(SupportsShouldProcess)]
     param (
         [Parameter(Mandatory = $true, HelpMessage = "Enter username for Lab User")]
-        [string]$Name
+        [string]$Name,
+        [switch]$PassThru
     )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult }
+        return
+    }
     $targetComputers = @($selectedLab.ComputerNames | Where-Object { $PSCmdlet.ShouldProcess($_, "Create local user '$Name'") })
     if ($targetComputers.Count -eq 0) { return }
 
-    Invoke-LabComputerCommand -ComputerName $targetComputers -ArgumentList $Name -ShowProgress -ScriptBlock {
+    Invoke-LabComputerCommand -ComputerName $targetComputers -ArgumentList $Name -ShowProgress -PassThru:$PassThru -ScriptBlock {
         param($Name)
         try {
             $options = @{
@@ -965,15 +1562,19 @@ function Remove-LabUser {
     [CmdletBinding(SupportsShouldProcess)]
     param (
         [Parameter(Mandatory = $true, HelpMessage = "Enter username for Lab User")]
-        [string]$Name
+        [string]$Name,
+        [switch]$PassThru
     )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult }
+        return
+    }
     $targetComputers = @($selectedLab.ComputerNames | Where-Object { $PSCmdlet.ShouldProcess($_, "Remove local user '$Name' and its profile") })
     if ($targetComputers.Count -eq 0) { return }
 
     $logoffDefinition = (${function:Invoke-LabSessionLogoff}).ToString()
-    Invoke-LabComputerCommand -ComputerName $targetComputers -ArgumentList $Name, $logoffDefinition -ShowProgress -ScriptBlock {
+    Invoke-LabComputerCommand -ComputerName $targetComputers -ArgumentList $Name, $logoffDefinition -ShowProgress -PassThru:$PassThru -ScriptBlock {
         param($Name, $LogoffDefinition)
         ${function:Invoke-LabSessionLogoff} = $LogoffDefinition
         $sessionResults = @(Invoke-LabSessionLogoff -UserName $Name)
@@ -1025,10 +1626,14 @@ function Set-LabUser {
         [string]$Name,
         [switch]$ResetPassword,
         [ValidateSet('StandardUser', 'Administrator')]
-        [string]$AccountType
+        [string]$AccountType,
+        [switch]$PassThru
     )
 
-    if (-not (Test-LabSelection)) { return }
+    if (-not (Test-LabSelection -Quiet:$PassThru)) {
+        if ($PassThru) { New-LabMissingResult }
+        return
+    }
     $changes = @(
         if ($ResetPassword) { 'change password' }
         if ($AccountType) { "set account type to $AccountType" }
@@ -1043,7 +1648,7 @@ function Set-LabUser {
     if ($ResetPassword) {
         $password = Read-Host -Prompt 'Enter the new password' -AsSecureString
     }
-    Invoke-LabComputerCommand -ComputerName $targetComputers -ArgumentList $Name, $password, $AccountType -ShowProgress -ScriptBlock {
+    Invoke-LabComputerCommand -ComputerName $targetComputers -ArgumentList $Name, $password, $AccountType -ShowProgress -PassThru:$PassThru -ScriptBlock {
         param($Name, [securestring]$Password, $AccountType)
         if ($null -ne $Password) {
             try {
@@ -1153,11 +1758,16 @@ function Invoke-LabCommand {
 
         [string[]]$ComputerName,
 
-        [switch]$Summary
+        [switch]$Summary,
+
+        [switch]$PassThru
     )
 
     if (-not $ComputerName) {
-        if (-not (Test-LabSelection)) { return }
+        if (-not (Test-LabSelection -Quiet:($Summary -and $PassThru))) {
+            if ($Summary -and $PassThru) { New-LabMissingResult }
+            return
+        }
         $ComputerName = @($script:selectedLab.ComputerNames)
     }
 
@@ -1185,7 +1795,7 @@ function Invoke-LabCommand {
     }
 
     if ($Summary) {
-        Write-LabComputerSummary -ComputerName $targetComputers -ShowProgress -ReceiveResult {
+        Write-LabComputerSummary -ComputerName $targetComputers -ShowProgress -PassThru:$PassThru -ReceiveResult {
             try {
                 Invoke-Command @invokeParams -ErrorAction Continue 2>&1 | ConvertTo-LabSummaryItem
             }

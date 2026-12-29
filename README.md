@@ -4,7 +4,7 @@ A PowerShell module for managing Windows 10 and 11 computer labs on a local netw
 
 ## Key Features
 
-- **Lab Management**: Create, switch between, and remove multiple named labs.
+- **Lab Management**: Create, update, switch between, and remove multiple named labs.
 - **Computer Management**: Power on an entire lab via wired Wake-on-LAN (WoL), shut down or restart all computers, check that each computer is reachable, sync clocks with online time, and run ad-hoc PowerShell commands or `.ps1` scripts across all lab computers.
 - **Shared Account Management**: Create shared local accounts (such as `Student`) across all lab computers, reset their passwords or roles (`StandardUser` / `Administrator`), log off active sessions, and cleanly remove them along with their Windows profiles.
 
@@ -70,6 +70,7 @@ Select-Lab -Name 'Lab 2'
 | Command | Description |
 | --- | --- |
 | `New-Lab` | Creates a named lab with an ordered list of computer names. |
+| `Set-Lab` | Replaces the computer list of an existing lab (trimming whitespace and deduplicating names) and clears its saved MAC addresses. |
 | `Show-Lab` | Lists configured labs and marks the active one. |
 | `Select-Lab` | Selects a lab by name. |
 | `Remove-Lab` | Removes a lab from the inventory. Select another lab first if the one to remove is active. |
@@ -118,6 +119,22 @@ lab { hostname } -Summary    # shows ordered per-computer output
 
 Use `-Summary` for ordered per-computer output, `-ArgumentList` to pass arguments to a script, or `-ComputerName` to target specific computers.
 
+#### Structured Output (`-PassThru`)
+
+All lab, computer, and shared account commands—plus `Invoke-LabCommand -Summary`—support `-PassThru` for scripting and automation. When enabled, formatted terminal output is suppressed and structured `[pscustomobject]` results are emitted to the PowerShell pipeline (ready for filtering, `Export-Csv`, or `ConvertTo-Json`):
+
+- **Lab listing**: `Show-Lab -PassThru` emits `Name`, `IsSelected`, `ComputerCount`; `Show-LabComputer -PassThru` emits `LabName`, `ComputerName`, `MacAddress`.
+- **Lab mutations**: `New-Lab`, `Set-Lab`, `Select-Lab`, and `Remove-Lab` emit `LabName`, `Status`, `Detail`, and `ErrorId`.
+- **Computer and account operations**: emit `ComputerName`, `Status`, `Detail`, and `ErrorId` as each computer responds (streaming in arrival order, followed by `No response` entries for silent computers; `Update-LabComputerMac -PassThru` emits results only after saving `config.json`).
+- **Missing lab**: when no lab is selected, `-PassThru` emits a structured `Failed` object with `ErrorId = 'LabNotFound'` instead of writing to the terminal.
+
+```powershell
+Test-LabComputerWinRm -PassThru | Where-Object Status -ne 'OK'
+Show-Lab -PassThru | ConvertTo-Json -Compress
+```
+
+When running `Set-Lab` non-interactively on a lab that already has saved MAC addresses, pass `-Confirm:$false`.
+
 #### Wake-on-LAN & MAC Address Discovery (`Update-LabComputerMac`)
 
 `Start-LabComputer` powers on lab computers using Wake-on-LAN (WoL). The computers must be connected via wired Ethernet on the same local network as the admin workstation. To set it up:
@@ -139,6 +156,8 @@ The lab inventory, saved MAC addresses, and active lab selection are stored per 
 ```text
 %APPDATA%\SchoolLab\config.json
 ```
+
+Updates to `config.json` are serialized and written atomically across concurrent PowerShell sessions.
 
 ## Windows Terminal Profile (Optional)
 

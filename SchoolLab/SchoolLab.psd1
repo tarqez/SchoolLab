@@ -12,7 +12,7 @@
 RootModule = 'SchoolLab.psm1'
 
 # Version number of this module.
-ModuleVersion = '2.0.0'
+ModuleVersion = '2.1.0'
 
 # Supported PSEditions
 CompatiblePSEditions = @('Core')
@@ -82,7 +82,7 @@ RequiredModules = @(@{ModuleName="NtpTime"; ModuleVersion="1.1"; Guid="7fb3dc99-
 FunctionsToExport = @('Stop-LabComputer', 'Start-LabComputer', 'Restart-LabComputer',
                      'Sync-LabComputerDate', 'Test-LabComputerWinRm',
                     'Disconnect-LabUser', 'New-LabUser', 'Remove-LabUser',
-                    'Set-LabUser', 'Show-Lab', 'Show-LabComputer', 'Select-Lab', 'New-Lab', 'Remove-Lab', 'Update-LabComputerMac',
+                    'Set-LabUser', 'Show-Lab', 'Show-LabComputer', 'Select-Lab', 'New-Lab', 'Set-Lab', 'Remove-Lab', 'Update-LabComputerMac',
                     'Initialize-LabShell', 'Invoke-LabCommand')
 
 # Cmdlets to export from this module, for best performance, do not use wildcards and do not delete the entry, use an empty array if there are no cmdlets to export.
@@ -122,6 +122,15 @@ PrivateData = @{
 
         # ReleaseNotes of this module
         ReleaseNotes = @'
+[2.1.0] - 2026-12-29
+Added
+- Added `Set-Lab` to replace the computer list of an existing lab (with trimming, case-insensitive deduplication, empty-list validation, and a `[Y]/[N]` confirmation prompt before clearing saved MAC addresses).
+- Added `-PassThru` structured pipeline output across all lab, computer, and shared account commands (plus `Invoke-LabCommand -Summary`), emitting JSON-ready `[pscustomobject]` results without `Write-Terminal` output (including structured `LabNotFound` objects when no lab is selected).
+
+Changed
+- Unified `Stop-LabComputer` and `Restart-LabComputer` output under `Write-LabComputerSummary`, with WinRM polling (`Wait-LabComputerRestart`) and live per-PC streaming for `Restart-LabComputer` and `-PassThru` commands (`Update-LabComputerMac -PassThru` emits after saving `config.json`).
+- Centralized configuration persistence in `Update-LabConfig` so `New-Lab`, `Set-Lab`, `Select-Lab`, `Remove-Lab`, and `Update-LabComputerMac` all update `config.json` atomically under a cross-process mutex.
+
 [2.0.0] - 2026-12-21
 Breaking Changes
 - Renamed module from WindowsLab to SchoolLab (new module GUID, config path moved to %APPDATA%\SchoolLab\config.json, shell title updated from WinLab to SchoolLab).
