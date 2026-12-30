@@ -297,7 +297,9 @@ function Wait-LabComputerRestart {
                     Detail       = 'Restarted and back online.'
                 }
             }
-            catch {}
+            catch {
+                Write-Verbose "WinRM not yet reachable on '$pc' during restart poll."
+            }
         }
         if ($online.Count -lt $ComputerName.Count) {
             if ([datetime]::UtcNow -ge $deadline) { break }
@@ -541,6 +543,12 @@ function Update-LabConfig {
     .SYNOPSIS
         [Private] Read, mutate, and atomically write config.json under a cross-process mutex.
     #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSUseShouldProcessForStateChangingFunctions',
+        '',
+        Justification = 'Private helper; public callers enforce ShouldProcess before invoking Update-LabConfig.'
+    )]
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [scriptblock]$Update,
@@ -640,6 +648,12 @@ function New-LabMissingResult {
     .SYNOPSIS
         [Private] Build a structured LabNotFound result object for -PassThru callers.
     #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSUseShouldProcessForStateChangingFunctions',
+        '',
+        Justification = 'Private factory returning an in-memory result object without changing system state.'
+    )]
+    [CmdletBinding()]
     param(
         [switch]$Lab
     )
@@ -1037,15 +1051,6 @@ function Remove-Lab {
         return
     }
 
-    # Find LabIndex for Name
-    $labIndex = -1
-    foreach ($i in 0..($script:config.Labs.Count - 1)) {
-        if ($script:config.Labs[$i].Name -eq $Name) {
-            $labIndex = $i
-            break
-        }
-    }
-
     # Current lab check
     if ($script:config.Labs[$script:config.SelectedLab].Name -eq $Name) {
         if ($PassThru) {
@@ -1283,12 +1288,13 @@ function Sync-LabComputerDate {
     # check if NtpTime module is installed
     if ($null -eq (Get-Module -ListAvailable -Name NtpTime)) {
         if ($PassThru) {
-            Write-LabComputerSummary -ComputerName 'AdminComputer' -PassThru -Result ([pscustomobject]@{
+            $row = [pscustomobject]@{
                 ComputerName = 'AdminComputer'
                 Status       = 'Failed'
                 Detail       = 'NtpTime module is missing. Install it with: Install-Module -Name NtpTime'
                 ErrorId      = 'ModuleNotFound'
-            })
+            }
+            Write-LabComputerSummary -ComputerName $row.ComputerName -PassThru -Result $row
         }
         else {
             Write-Terminal -Text "`nNtpTime Module missing. Install the module with:" -ForegroundColor Yellow
@@ -1323,11 +1329,12 @@ function Sync-LabComputerDate {
             }
         }
         if ($PassThru) {
-            Write-LabComputerSummary -ComputerName 'AdminComputer' -PassThru -Result ([pscustomobject]@{
+            $row = [pscustomobject]@{
                 ComputerName = 'AdminComputer'
                 Status       = 'OK'
                 Detail       = "Clock synchronized with NTP ($currentDate)."
-            })
+            }
+            Write-LabComputerSummary -ComputerName $row.ComputerName -PassThru -Result $row
         }
         else {
             Write-Terminal -Text 'AdminComputer', 'OK', "Clock synchronized with NTP ($currentDate)." -ForegroundColor DarkYellow, DarkGreen, Gray
