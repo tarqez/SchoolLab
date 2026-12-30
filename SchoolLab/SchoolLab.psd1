@@ -109,7 +109,10 @@ PrivateData = @{
     PSData = @{
 
         # Tags applied to this module. These help with module discovery in online galleries.
-        Tags = @('Windows', 'Lab-management', 'Computer-room', 'Automation', 'Users-management')
+        Tags = @(
+            'Windows', 'School', 'Lab', 'Classroom', 'Workgroup', 'LAN',
+            'WakeOnLan', 'WinRM', 'Remoting', 'LocalUser', 'Automation', 'SysAdmin'
+        )
 
         # A URL to the license for this module.
         LicenseUri = 'https://github.com/tarqez/SchoolLab/blob/main/LICENSE'
