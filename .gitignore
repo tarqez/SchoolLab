@@ -3,3 +3,9 @@ config.json
 
 # Ignore VS Code settings and debug configurations
 .vscode/
+
+# Ignore Pester CI test results
+testResults.xml
+
+# Keep local Hyper-V test lab scripts local-only for now
+tools/

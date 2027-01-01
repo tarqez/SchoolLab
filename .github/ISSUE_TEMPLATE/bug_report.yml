@@ -1,0 +1,70 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in SchoolLab
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For LAN, WinRM, or Wake-on-LAN setup questions, please use [GitHub Discussions](https://github.com/tarqez/SchoolLab/discussions) instead.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly and concisely.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands or steps to reproduce the issue.
+      placeholder: |
+        1. Run `Select-Lab -Name 'Lab 1'`
+        2. Run `Test-LabComputerWinRm`
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: input
+    id: module_version
+    attributes:
+      label: SchoolLab version
+      description: Output of `(Get-Module -ListAvailable SchoolLab).Version`
+      placeholder: "2.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: ps_version
+    attributes:
+      label: PowerShell version
+      description: Output of `$PSVersionTable.PSVersion`
+      placeholder: "7.4.6"
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: Windows version (Admin & Lab PCs)
+      placeholder: "Windows 11 23H2 / Windows 10 22H2"
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Command output / error message
+      description: Paste any relevant terminal output or error messages (remove sensitive hostnames/passwords if needed).
+      render: powershell

@@ -1,0 +1,26 @@
+name: Feature Request
+description: Suggest a new command, parameter, or improvement for SchoolLab
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What lab management task or pain point are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you envision the command, parameter, or behavior working.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Have you tried a workaround (e.g., via `Invoke-LabCommand`) or another approach?

@@ -1,28 +1,41 @@
-# SchoolLab
+<p align="center">
+  <img src="assets/icon256.png" alt="SchoolLab icon" width="96" />
+</p>
 
-A PowerShell module for managing Windows 10 and 11 computer labs on a local network (LAN) from a single admin workstation. Built for school computer labs in a workgroup environment (no Active Directory required), it also fits training rooms, libraries, and small office workstation fleets with similar needs.
+<h1 align="center">SchoolLab</h1>
+
+<p align="center">
+  <strong>Manage Windows 10 &amp; 11 computer labs over LAN from a single PowerShell terminal — no Active Directory, no client agents.</strong>
+</p>
+
+<p align="center">
+  <a href="https://www.powershellgallery.com/packages/SchoolLab"><img src="https://img.shields.io/powershellgallery/v/SchoolLab?label=PSGallery&logo=powershell" alt="PowerShell Gallery Version" /></a>
+  <a href="https://github.com/tarqez/SchoolLab/actions/workflows/ci.yml"><img src="https://github.com/tarqez/SchoolLab/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/PowerShell-7.1%2B-5391FE?logo=powershell&logoColor=white" alt="PowerShell 7.1+" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white" alt="Windows 10 | 11" />
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/tarqez/SchoolLab" alt="MIT License" /></a>
+</p>
+
+<p align="center">
+  English &nbsp;|&nbsp; <a href="README.it.md">Italiano</a>
+</p>
+
+<p align="center">
+  <img src="assets/demo.gif" alt="SchoolLab terminal demo" width="820" />
+</p>
+
+## Why SchoolLab?
+
+- **No Active Directory required**: Built specifically for workgroup Windows 10 and 11 computer labs—ideal for schools, training rooms, libraries, and small offices.
+- **Agentless by design**: Uses built-in Windows capabilities only (PowerShell Remoting / WinRM and wired Wake-on-LAN)—no third-party client agents to deploy or maintain.
+- **Automation-ready (`-PassThru`)**: Every lab, computer, and account command supports structured `[pscustomobject]` pipeline output (ready for filtering, `Export-Csv`, or `ConvertTo-Json`) alongside `-WhatIf` and `-Confirm`.
+- **Battle-tested in production**: Developed and actively used every day to manage computer labs at a real school by an IT assistant.
 
 ## Key Features
 
 - **Lab Management**: Create, update, switch between, and remove multiple named labs.
 - **Computer Management**: Power on an entire lab via wired Wake-on-LAN (WoL), shut down or restart all computers, check that each computer is reachable, sync clocks with online time, and run ad-hoc PowerShell commands or `.ps1` scripts across all lab computers.
 - **Shared Account Management**: Create shared local accounts (such as `Student`) across all lab computers, reset their passwords or roles (`StandardUser` / `Administrator`), log off active sessions, and cleanly remove them along with their Windows profiles.
-
-## Lab Setup
-
-1. **Create a local administrator account** (e.g., `LabAdmin`) with the same username and password on the admin workstation and on every lab computer. SchoolLab uses this account to connect to the lab computers, so choose a strong password.
-2. **Use clear computer names** for the lab computers (for example, `PC01`, `PC02`, `PC03`) so the admin can easily add them to a lab and read results in the terminal.
-3. **Prepare the admin workstation and each lab computer**: install PowerShell 7.1 or later, set the network profile to **Private** (Settings -> Network & Internet), open PowerShell 7 as administrator, and enable PowerShell Remoting:
-
-   ```powershell
-   Enable-PSRemoting
-   ```
-
-4. **Configure the admin workstation**: sign in with the local administrator account, open PowerShell 7 as administrator, and add your lab computer names to `TrustedHosts`:
-
-   ```powershell
-   Set-Item WSMan:\localhost\Client\TrustedHosts -Value 'PC01,PC02,PC03' -Concatenate
-   ```
 
 ## Installation
 
@@ -35,9 +48,11 @@ Get-Command -Module SchoolLab   # lists all SchoolLab commands
 
 The required [NtpTime](https://www.powershellgallery.com/packages/NtpTime) (1.1+) dependency is installed automatically.
 
+> Before connecting to your lab computers for the first time, follow the one-time checklist in [Lab Setup](#lab-setup).
+
 ## Quick Start
 
-Start a dedicated SchoolLab session on the admin workstation:
+Once your lab computers are prepared (see [Lab Setup](#lab-setup)), start a dedicated SchoolLab session on the admin workstation:
 
 ```powershell
 Initialize-LabShell
@@ -62,6 +77,22 @@ The first lab you create is selected automatically. If you create more labs, swi
 ```powershell
 Select-Lab -Name 'Lab 2'
 ```
+
+## Lab Setup
+
+1. **Create a local administrator account** (e.g., `LabAdmin`) with the same username and password on the admin workstation and on every lab computer. SchoolLab uses this account to connect to the lab computers, so choose a strong password.
+2. **Use clear computer names** for the lab computers (for example, `PC01`, `PC02`, `PC03`) so the admin can easily add them to a lab and read results in the terminal.
+3. **Prepare the admin workstation and each lab computer**: install PowerShell 7.1 or later, set the network profile to **Private** (Settings -> Network & Internet), open PowerShell 7 as administrator, and enable PowerShell Remoting:
+
+   ```powershell
+   Enable-PSRemoting
+   ```
+
+4. **Configure the admin workstation**: sign in with the local administrator account, open PowerShell 7 as administrator, and add your lab computer names to `TrustedHosts`:
+
+   ```powershell
+   Set-Item WSMan:\localhost\Client\TrustedHosts -Value 'PC01,PC02,PC03' -Concatenate
+   ```
 
 ## Commands
 
@@ -159,6 +190,13 @@ The lab inventory, saved MAC addresses, and active lab selection are stored per 
 
 Updates to `config.json` are serialized and written atomically across concurrent PowerShell sessions.
 
+#### Security & Network Model
+
+- **Trusted LAN only**: SchoolLab is designed for isolated/private workgroup LANs (such as school labs) where Active Directory is not available.
+- **Explicit `TrustedHosts`**: Only add the specific computer names of your lab to `TrustedHosts` (avoid wildcards like `*`) and use a strong password for the shared local admin account.
+- **Agentless**: No background service or third-party agent is installed on lab computers—SchoolLab relies solely on built-in Windows Remoting (WinRM) and wired Wake-on-LAN.
+- **No stored credentials**: `%APPDATA%\SchoolLab\config.json` stores only lab names, computer names, and Ethernet MAC addresses—never passwords.
+
 ## Windows Terminal Profile (Optional)
 
 Using **Windows Terminal** is optional, though recommended where available. You can add a dedicated **SchoolLab** profile (`Ctrl+,` -> **Open JSON file**, then paste it into the `profiles` -> `list` section) to automatically import the module and run `Initialize-LabShell` whenever you open a new tab:
@@ -171,10 +209,6 @@ Using **Windows Terminal** is optional, though recommended where available. You 
     "elevate": false
 }
 ```
-
-## Usage Note
-
-I developed and actively use this module to manage computer labs at the school where I work as an IT assistant.
 
 ## License
 
